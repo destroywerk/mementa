@@ -1,0 +1,79 @@
+"use strict";
+const $=id=>document.getElementById(id);
+const labels={en:"English",pl:"Polish",fr:"French",de:"German",es:"Spanish"};
+const model={family:null,records:[],memory:null,target:"original",next:null,generation:0,translation:0,timer:0};
+const create=(tag,text,css)=>{const node=document.createElement(tag);node.textContent=text;if(css)node.className=css;return node;};
+async function api(path,method="GET",data) {
+  const r=await fetch(path,{method,credentials:"same-origin",headers:method==="GET"?{}:{"Content-Type":"application/json","X-Mementa-Action":"portal"},body:data?JSON.stringify(data):undefined});
+  const result=await r.json();if(!r.ok){const e=new Error(result.error||"Please try again.");e.status=r.status;throw e;}return result;
+}
+const report=e=>{$("error").textContent=e.message;};
+async function init(familyID) {
+  try {
+    const session=await api("/api/session");$("nav").hidden=false;$("signin").hidden=true;
+    $("family").replaceChildren(...session.families.map(f=>new Option(f.name,f.id)));
+    if(session.families.length){$("family").value=familyID||session.families[0].id;await openFamily();}
+    else join();
+  } catch(e) {
+    if(e.status===401){$("signin").hidden=false;$("redeem").hidden=true;$("intro").textContent="Sign in, then enter the six digits from your storyteller’s iPhone.";}else report(e);
+  }
+}
+function stopAudio(){const audio=$("player");audio.pause();audio.removeAttribute("src");audio.load();}
+function join() {
+  model.generation++;model.translation++;clearTimeout(model.timer);stopAudio();$("collection").hidden=true;$("entry").hidden=false;$("signin").hidden=true;$("redeem").hidden=false;$("intro").textContent="Ask the storyteller for the six digits shown in Mementa on their iPhone.";$("code").focus();
+}
+$("connect").onclick=join;
+$("redeem").onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;$("entry-error").textContent="";try{const r=await api("/api/redeem","POST",{code:$("code").value});$("code").value="";await init(r.familyID);}catch(e){$("entry-error").textContent=e.message;}finally{btn.disabled=false;}};
+const root=()=>"/api/families/"+model.family+"/memories";
+async function openFamily() {
+  ++model.generation;++model.translation;clearTimeout(model.timer);stopAudio();model.family=$("family").value;model.records=[];model.memory=null;
+  $("search").value="";$("text").textContent="";$("reader").hidden=true;$("empty").hidden=false;$("entry").hidden=true;$("collection").hidden=false;$("error").textContent="";draw();
+  await load(0);
+}
+async function load(offset) {
+  const generation=model.generation;const result=await api(root()+"?offset="+offset);if(model.generation!==generation)return;
+  model.records=offset?model.records.concat(result.memories):result.memories;model.next=result.nextOffset;$("more").hidden=model.next===null;draw();
+  const selection=model.records.find(m=>m.id===model.memory?.id)||model.records[0];if(selection)await read(selection.id);
+}
+function day(raw){return new Intl.DateTimeFormat(undefined,{year:"numeric",month:"long",day:"numeric"}).format(new Date(raw));}
+function title(m){return m.title||"Memory · "+day(m.created);}
+function draw() {
+  const needle=$("search").value.trim().toLocaleLowerCase();const shown=model.records.filter(m=>[title(m),...m.tags,m.excerpt].join(" ").toLocaleLowerCase().includes(needle));
+  $("count").textContent=shown.length+(shown.length===1?" recording":" recordings");$("records").replaceChildren();
+  for(const m of shown){const b=create("button","","record");b.setAttribute("aria-current",String(model.memory?.id===m.id));b.append(create("span","","cover crop-"+(parseInt(m.id.slice(-1),16)%4)),create("strong",title(m)),create("span",day(m.created),"meta"));b.onclick=()=>read(m.id,true).catch(report);$("records").append(b);}
+  if(needle&&!shown.length)$("records").append(create("p","No matching memories.","status"));
+}
+async function read(id,focus=false) {
+  const serial=++model.generation;clearTimeout(model.timer);
+  const m=await api(root()+"/"+id);if(serial!==model.generation)return;
+  const changed=m.id!==model.memory?.id;if(changed){model.target="original";++model.translation;}
+  model.memory=m;draw();$("empty").hidden=true;$("reader").hidden=false;$("title").textContent=title(m);$("date").textContent=day(m.created);
+  $("tags").replaceChildren(...m.tags.map(t=>create("span",t,"tag")));
+  if(changed){$("player").src=root()+"/"+id+"/audio";$("download").href=$("player").src;$("download").download=title(m)+".m4a";}
+  const original=m.versions.original;const choices=[new Option("Original","original")];
+  if(original?.state==="ready")for(const [key,label] of Object.entries(labels))if(key!==original.language?.split(/[-_]/)[0])choices.push(new Option(label,key));
+  $("language").replaceChildren(...choices);$("language").disabled=choices.length===1;$("language").value=model.target;renderText();
+  if(focus){$("title").focus({preventScroll:true});if(matchMedia("(max-width:720px)").matches)$("reader").scrollIntoView({block:"start"});}
+  if(m.versions[model.target]?.state!=="ready")model.timer=setTimeout(()=>read(id).catch(report),12000);
+}
+function renderText(){
+  const v=model.memory?.versions[model.target];$("text").textContent=v?.state==="ready"?v.text:"";$("print").hidden=v?.state!=="ready";
+  $("status").textContent=v?.state==="ready"?"":model.target==="original"?"Waiting for the storyteller’s iPhone to sync the transcript.":"Waiting for the storyteller’s iPhone to sync this translation.";
+}
+$("language").onchange=async e=>{
+  const m=model.memory,target=e.target.value,serial=++model.translation;model.target=target;clearTimeout(model.timer);renderText();if(m.versions[target]?.state==="ready")return;
+  $("status").textContent="Preparing your translation…";
+  try {
+    const sourceLanguage=m.versions.original.language.split(/[-_]/)[0];const options={sourceLanguage,targetLanguage:target};
+    if("Translator" in self && await Translator.availability(options)!=="unavailable") {
+      const translator=await Translator.create(options);
+      try {const translation=await translator.translate(m.versions.original.text);if(serial===model.translation){$("text").textContent=translation;$("status").textContent="Translated on this device.";$("print").hidden=false;}return;}finally{translator.destroy();}
+    }
+  } catch { /* The phone can fulfil this request if local translation is unavailable. */ }
+  if(serial!==model.translation)return;
+  try {await api(root()+"/"+m.id+"/versions","POST",{target});if(serial===model.translation)await read(m.id);}catch(e){if(serial===model.translation)report(e);}
+};
+$("family").onchange=()=>openFamily().catch(report);$("refresh").onclick=()=>load(0).catch(report);$("more").onclick=()=>load(model.next).catch(report);$("search").oninput=draw;
+for(const mode of ["list","grid"])$(mode+"-view").onclick=()=>{$("records").classList.toggle("grid",mode==="grid");for(const m of ["list","grid"])$(m+"-view").setAttribute("aria-pressed",String(m===mode));};
+$("print").onclick=()=>window.print();
+init();
