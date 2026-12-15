@@ -161,7 +161,7 @@ async function website(req,env,url) {
   const viewer=identity(req);
   if(m!=="GET"&&m!=="HEAD")memberAction(req);
   if(p==="/api/session" && m==="GET") {
-    const rows=await db.prepare("SELECT f.id,f.name FROM listeners l JOIN families f ON f.id=l.family WHERE account=? AND f.deleting=0 ORDER BY name").bind(viewer.user).all();
+    const rows=await db.prepare("SELECT f.id,f.name FROM listeners l JOIN families f ON f.id=l.family WHERE l.account=? AND f.deleting=0 ORDER BY f.name,f.id").bind(viewer.user).all();
     return answer({name:viewer.name,families:rows.results});
   }
   if(p==="/api/redeem" && m==="POST") {
