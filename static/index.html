@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7fa">
+  <title>Mementa · Family archive</title>
+  <link rel="stylesheet" href="/portal.css">
+  <script src="/portal.js" defer></script>
+</head>
+<body>
+<header class="mast">
+  <a class="brand" href="/" aria-label="Mementa home"><img src="/wordmark.svg" alt="Mementa"></a>
+  <span class="brand-section">Family archive</span>
+  <nav id="nav" aria-label="Archive actions" hidden>
+    <button id="pair" class="quiet admin" type="button">Pair an iPhone</button>
+    <button id="invite" class="quiet admin" type="button">Invite family</button>
+    <button id="logout" class="outline" type="button">Sign out</button>
+  </nav>
+</header>
+<main>
+  <section id="auth" class="entry" hidden>
+    <div class="album-art" role="img" aria-label="Light refracted across a dark surface"></div>
+    <div class="entry-body">
+      <h1 id="auth-title">Your family archive</h1>
+      <p id="auth-description">Sign in to listen to your family’s recordings and read their stories.</p>
+      <form id="auth-form">
+        <label for="email">Email address</label>
+        <input id="email" type="email" name="email" required autocomplete="username" maxlength="254">
+        <label for="password">Password</label>
+        <input id="password" type="password" name="password" required autocomplete="current-password" maxlength="1024">
+        <button id="auth-button" class="solid" type="submit">Sign in</button>
+        <p id="auth-error" class="error" role="alert"></p>
+      </form>
+    </div>
+  </section>
+  <section id="collection" hidden>
+    <div class="collection-title"><div><p class="family" id="family-name"></p><h1>Memory library</h1></div><div class="art-strip" aria-hidden="true"></div></div>
+    <div class="workspace">
+      <aside class="library" aria-label="Recording library">
+        <label class="search" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search memories" aria-label="Search titles, tags and transcripts"></label>
+        <div id="filters" class="filters" aria-label="Filter by tags"></div>
+        <div class="countline"><h2 id="count">Recordings</h2><button class="link" id="refresh" type="button">Refresh</button></div>
+        <div class="view-switch" role="group" aria-label="Recording layout">
+          <button id="list-view" type="button" aria-pressed="true" aria-controls="list">List</button>
+          <button id="grid-view" type="button" aria-pressed="false" aria-controls="list">Grid</button>
+        </div>
+        <div id="list" class="records"></div>
+      </aside>
+      <article class="detail" aria-label="Selected recording">
+        <div id="empty" class="empty"><div class="empty-art" aria-hidden="true"></div><h2>No recordings yet</h2><p>Pair an iPhone and save a memory in Mementa. Its recording and transcript will appear here.</p></div>
+        <div id="reader" hidden>
+          <section class="playback" aria-label="Audio player">
+            <div class="player-art" aria-hidden="true"></div>
+            <div class="player-content">
+              <p class="datum" id="date"></p>
+              <h2 id="title" tabindex="-1"></h2>
+              <div id="memory-tags" class="tags"></div>
+              <audio id="player" preload="metadata" aria-label="Recording audio"></audio>
+              <div class="transport">
+                <button id="play" class="play" aria-label="Play recording" type="button"><span aria-hidden="true"></span></button>
+                <div class="scrub">
+                  <label class="sr-only" for="seek">Playback position</label>
+                  <input id="seek" type="range" min="0" max="1" step="0.1" value="0" disabled>
+                  <div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div>
+                </div>
+              </div>
+            </div>
+          </section>
+          <div class="audio-actions"><a id="download" class="link" download>Download audio</a><button id="print" class="link" type="button">Print transcript</button><button class="link admin" id="delete" type="button">Delete recording</button></div>
+          <div class="transcript-head"><h3>Transcript</h3><label class="language-label">Read in <select id="translation" aria-label="Transcript language"></select></label></div>
+          <p id="transcript-status" class="status" role="status"></p>
+          <button id="process" type="button" class="outline" hidden></button>
+          <div id="transcript" class="transcript"></div>
+        </div>
+      </article>
+    </div>
+  </section>
+  <p id="global-error" class="error" role="alert"></p>
+</main>
+<dialog id="dialog">
+  <form method="dialog" class="modal-header"><h2 id="dialog-title"></h2><button aria-label="Close dialog" class="close">×</button></form>
+  <div id="dialog-content"></div>
+</dialog>
+</body>
+</html>
