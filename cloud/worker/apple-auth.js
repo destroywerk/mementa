@@ -83,7 +83,7 @@ async function clientSecret(env) {
 async function applePublicKey(kid) {
   let jwk = appleKeys.keys.find(k => k.kid === kid);
   if (!jwk || now() >= appleKeys.expires) {
-    const response = await fetch(appleIssuer + "/auth/keys", {redirect:"error"});
+    const response = await fetch(appleIssuer + "/auth/keys", {redirect:"manual"});
     requireValue(response.ok, 503, "Apple sign-in is temporarily unavailable.");
     const {keys} = await response.json();
     requireValue(Array.isArray(keys), 503, "Apple sign-in is temporarily unavailable.");
@@ -152,11 +152,12 @@ async function finishApple(req, env, returnURL, diagnostic) {
   diagnostic.step = "client-key";
   const assertion = await clientSecret(env);
   diagnostic.step = "exchange";
-  const response = await fetch(appleIssuer + "/auth/token", {method:"POST", redirect:"error", headers:{"Content-Type":"application/x-www-form-urlencoded", Accept:"application/json"}, body:new URLSearchParams({
+  const response = await fetch(appleIssuer + "/auth/token", {method:"POST", redirect:"manual", headers:{"Content-Type":"application/x-www-form-urlencoded", Accept:"application/json"}, body:new URLSearchParams({
     grant_type:"authorization_code", code, client_id:env.APPLE_CLIENT_ID, client_secret:assertion, redirect_uri:returnURL
   }).toString()});
   if (!response.ok) {
     const failure = await response.json().catch(() => ({}));
+    diagnostic.step = "exchange-http-" + response.status;
     if (["invalid_client","invalid_grant","invalid_request","temporarily_unavailable"].includes(failure.error)) {
       diagnostic.step = "exchange-" + failure.error;
     }
