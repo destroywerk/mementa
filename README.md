@@ -13,7 +13,7 @@ python3.12 -m venv .local/venv
 .local/venv/bin/python receiver.py --folder .local/archive serve --local --port 8917 --family "Our family"
 ```
 
-Open [the local archive](http://127.0.0.1:8917) on the same computer and create the owner account. Keep the server running while using the website. On macOS, double-click **Start Family Archive.command** to start it again. Use one server process per archive folder.
+Open [the local archive](http://127.0.0.1:8917) on the same computer and create the owner account. Keep the server running while using the website. On macOS, run `chmod +x "Start Family Archive.command"` once after cloning or downloading the repository. You can then double-click **Start Family Archive.command** to start the server again. Use one server process per archive folder.
 
 The website and iPhone ingestion service use the Python standard library. Model setup adds local speech recognition and translation. It downloads a multilingual Whisper model and translation models in both directions between English and each selected language. Start with fewer languages or a smaller Whisper model if disk space is limited. Restart the server after adding models.
 
