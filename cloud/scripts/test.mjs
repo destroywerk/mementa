@@ -26,11 +26,13 @@ const user=k=>({'oai-authenticated-user-id':k,'oai-authenticated-user-email':k+'
 async function request(path,method='GET',headers={},data) {const json=data!==undefined&&!Buffer.isBuffer(data);const req=new Request(site+path,{method,headers:{...headers,...json&&{'Content-Type':'application/json'}},body:json?JSON.stringify(data):data});return worker.fetch(req,env,{});}
 async function call(path,method,h,data,status=200){const r=await request(path,method,h,data);const v=await r.json();assert.equal(r.status,status,JSON.stringify(v));return v;}
 assert.equal((await request('/')).status,200);await call('/api/session','GET',{},undefined,401);
+assert.deepEqual((await call('/api/session','GET',user('first-time'))).families,[]);
 const a=await call('/v1/storytellers','POST',device(keyA),{familyName:'First family'});const b=await call('/v1/storytellers','POST',device(keyB),{familyName:'Second family'});assert.notEqual(a.familyID,b.familyID);
 assert.equal((await call('/v1/storytellers','POST',device(keyA),{})).familyID,a.familyID);
 await call('/v1/storytellers/code','POST',device(keyA),{code:'012345'});
 await call('/v1/storytellers/code','POST',device(keyB),{code:'012345'},409);
 for(const u of ['listener1','listener2'])assert.equal((await call('/api/redeem','POST',user(u),{code:'012345'})).familyID,a.familyID);
+assert.deepEqual((await call('/api/session','GET',user('listener1'))).families,[{id:a.familyID,name:'First family'}]);
 assert.equal((await call('/v1/storytellers/listeners','GET',device(keyA))).listeners.length,2);
 await call('/api/redeem','POST',{...user('evil'),Origin:'https://other.example'},{code:'012345'},403);
 const id=crypto.randomUUID(),bytes=Buffer.from('Synthetic audio for the private contract test.'),fp=createHash('sha256').update(bytes).digest('hex');
