@@ -30,6 +30,8 @@ STATIC = Path(__file__).resolve().parent / "static"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/portal.js": ("portal.js", "text/javascript; charset=utf-8"),
          "/portal.css": ("portal.css", "text/css; charset=utf-8"),
+         "/pastel-light.jpg": ("pastel-light.jpg", "image/jpeg"),
+         "/pastel-dark.jpg": ("pastel-dark.jpg", "image/jpeg"),
          "/refraction.jpg": ("refraction.jpg", "image/jpeg"),
          "/art.jpg": ("art.jpg", "image/jpeg"),
          "/wordmark.svg": ("wordmark.svg", "image/svg+xml")}

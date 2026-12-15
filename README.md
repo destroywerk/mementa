@@ -1,6 +1,16 @@
 # Mementa family archive
 
-A private listening room for the Mementa iPhone recorder. An owner pairs the phone and invites family members. Listeners can browse recordings by title or tag, search transcripts, play from a specific word or time, read a translation, download the audio, and print a transcript.
+Mementa lets a storyteller share voice recordings and transcripts with people they choose.
+
+## Hosted family pilot
+
+On the storyteller’s iPhone, open Mementa, enable family sharing and generate a six-digit code. A listener opens the [family website](https://mementa-family-archive.beamypetal16.chatgpt.site), signs in, and enters those digits. Several listeners can use the same code within ten minutes. The storyteller can revoke individual listeners from the phone. Listening and reading are restricted to members of that family.
+
+The hosted pilot uses private object storage for audio and separate memberships for each family. Audio, original text and completed translations stay available while the storyteller’s phone is offline. New transcripts and some translations depend on the phone syncing its results. Selecting a language starts translation automatically. The pilot uses ChatGPT sign-in. See the [cloud application and deployment guide](cloud/README.md) for the storage limits and processing details.
+
+## Self-hosted edition
+
+The original Python edition below supports a single family and offers offline Whisper transcription and Argos translation on the archive host. It remains available for installations using the earlier owner-issued pairing workflow.
 
 ## New installation
 
