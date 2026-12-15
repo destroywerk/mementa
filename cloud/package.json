@@ -1,0 +1,1 @@
+{"name":"mementa-family-archive","private":true,"type":"module","scripts":{"build":"node scripts/build.mjs","test":"node scripts/build.mjs && node scripts/test.mjs","validate":"node scripts/validate-artifact.mjs"}}
