@@ -1,9 +1,28 @@
 import { readFile, mkdir, writeFile, copyFile } from "node:fs/promises";
+const mode = process.argv[2] || "sites";
+if (!["sites", "standalone"].includes(mode)) throw Error("Choose sites or standalone.");
+const apple = mode === "standalone";
+const output = apple ? "dist/standalone" : "dist/server";
 const assets = {};
-for (const [filename,type] of Object.entries({"index.html":"text/html; charset=utf-8","portal.css":"text/css; charset=utf-8","cloud.js":"text/javascript; charset=utf-8","wordmark.svg":"image/svg+xml","pastel-light.jpg":"image/jpeg","pastel-dark.jpg":"image/jpeg"})) {
-  const data = await readFile("assets/"+filename);
-  assets[filename==="index.html"?"/":"/"+filename]=[type,data.toString("base64")];
+const types = {"index.html":"text/html; charset=utf-8","portal.css":"text/css; charset=utf-8","cloud.js":"text/javascript; charset=utf-8","wordmark.svg":"image/svg+xml","pastel-light.jpg":"image/jpeg","pastel-dark.jpg":"image/jpeg"};
+for (const [filename, type] of Object.entries(types)) {
+  let data = await readFile("assets/" + filename);
+  if (filename === "index.html") {
+    const html = data.toString("utf8")
+      .replace("{{SIGN_IN_PATH}}", apple ? "/auth/apple" : "/signin-with-chatgpt?return_to=%2F")
+      .replace("{{SIGN_IN_LABEL}}", apple ? "Sign in with Apple" : "Sign in with ChatGPT")
+      .replace("{{SIGN_OUT}}", apple
+        ? '<form method="post" action="/auth/logout"><button class="outline" type="submit">Sign out</button></form>'
+        : '<a class="outline" target="_top" href="/signout-with-chatgpt?return_to=%2F">Sign out</a>');
+    data = Buffer.from(html);
+  }
+  assets[filename === "index.html" ? "/" : "/" + filename] = [type, data.toString("base64")];
 }
-await mkdir("dist/server",{recursive:true}); await mkdir("dist/.openai",{recursive:true});
-await writeFile("dist/server/index.js","const assets="+JSON.stringify(assets)+";\n"+await readFile("worker/index.js","utf8"));
-await copyFile(".openai/hosting.json","dist/.openai/hosting.json");
+await mkdir(output, {recursive:true});
+const provider = await readFile(apple ? "worker/apple-auth.js" : "worker/sites-auth.js", "utf8");
+const application = await readFile("worker/index.js", "utf8");
+await writeFile(output + "/index.js", "const assets=" + JSON.stringify(assets) + ";\n" + provider + "\n" + application);
+if (!apple) {
+  await mkdir("dist/.openai", {recursive:true});
+  await copyFile(".openai/hosting.json", "dist/.openai/hosting.json");
+}
