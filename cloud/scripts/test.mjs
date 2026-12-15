@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes } from 'node:crypto';
+import worker from '../dist/server/index.js';
+const db=new DatabaseSync(':memory:');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));
+class Stmt {
+  constructor(sql,args=[]){this.sql=sql;this.args=args;}
+  bind(...args){return new Stmt(this.sql,args);}
+  first(){return db.prepare(this.sql).get(...this.args);}
+  all(){return {results:db.prepare(this.sql).all(...this.args)};}
+  run(){return {meta:db.prepare(this.sql).run(...this.args)};}
+}
+const objs=new Map();
+const env={DB:{prepare:s=>new Stmt(s),batch:async ss=>{db.exec('BEGIN');try{const rows=ss.map(s=>s.run());db.exec('COMMIT');return rows;}catch(e){db.exec('ROLLBACK');throw e;}}},BUCKET:{
+  put:async(k,stream)=>{const bytes=new Uint8Array(await new Response(stream).arrayBuffer());objs.set(k,bytes);return {size:bytes.length};},
+  get:async(k,opt)=>{const b=objs.get(k);return b?{body:opt?b.slice(opt.range.offset,opt.range.offset+opt.range.length):b}:null;},
+  delete:async k=>{for(const name of Array.isArray(k)?k:[k])objs.delete(name);}
+}};
+globalThis.FixedLengthStream=class extends TransformStream { constructor(){super();} };
+crypto.DigestStream=class extends WritableStream {constructor(){const chunks=[];let resolve;const completion=new Promise(r=>resolve=r);super({write:c=>chunks.push(c),close:()=>resolve(Uint8Array.from(createHash('sha256').update(Buffer.concat(chunks)).digest()).buffer)});this.digest=completion;}};
+const site='https://mementa.example';
+const keyA=randomBytes(32).toString('base64url'),keyB=randomBytes(32).toString('base64url');
+const device=k=>({Authorization:'Bearer '+k});
+const user=k=>({'oai-authenticated-user-id':k,'oai-authenticated-user-email':k+'@example.test',Origin:site,'X-Mementa-Action':'portal'});
+async function request(path,method='GET',headers={},data) {const json=data!==undefined&&!Buffer.isBuffer(data);const req=new Request(site+path,{method,headers:{...headers,...json&&{'Content-Type':'application/json'}},body:json?JSON.stringify(data):data});return worker.fetch(req,env,{});}
+async function call(path,method,h,data,status=200){const r=await request(path,method,h,data);const v=await r.json();assert.equal(r.status,status,JSON.stringify(v));return v;}
+assert.equal((await request('/')).status,200);await call('/api/session','GET',{},undefined,401);
+const a=await call('/v1/storytellers','POST',device(keyA),{familyName:'First family'});const b=await call('/v1/storytellers','POST',device(keyB),{familyName:'Second family'});assert.notEqual(a.familyID,b.familyID);
+assert.equal((await call('/v1/storytellers','POST',device(keyA),{})).familyID,a.familyID);
+await call('/v1/storytellers/code','POST',device(keyA),{code:'012345'});
+await call('/v1/storytellers/code','POST',device(keyB),{code:'012345'},409);
+for(const u of ['listener1','listener2'])assert.equal((await call('/api/redeem','POST',user(u),{code:'012345'})).familyID,a.familyID);
+assert.equal((await call('/v1/storytellers/listeners','GET',device(keyA))).listeners.length,2);
+await call('/api/redeem','POST',{...user('evil'),Origin:'https://other.example'},{code:'012345'},403);
+const id=crypto.randomUUID(),bytes=Buffer.from('Synthetic audio for the private contract test.'),fp=createHash('sha256').update(bytes).digest('hex');
+const meta={id,title:'A synthetic story',duration:8,tags:['Family'],created:'2026-12-15T12:00:00Z'};
+await call('/v1/memories/'+id,'PUT',{...device(keyA),'Content-Length':String(bytes.length),'X-Mementa-Metadata':Buffer.from(JSON.stringify(meta)).toString('base64')},bytes);
+const base='/api/families/'+a.familyID+'/memories';
+await call(base,'GET',user('unrelated'),undefined,404);
+assert.equal((await call(base,'GET',user('listener2'))).memories.length,1);
+await call('/v1/memories/'+id+'/text','POST',device(keyB),{fingerprint:fp,language:'en',text:'Wrong tenant'},404);
+await call('/v1/memories/'+id+'/text','POST',device(keyA),{fingerprint:fp,language:'en',text:'A synthetic story about the seaside.'});
+const ranged=await request(base+'/'+id+'/audio','GET',{...user('listener1'),Range:'bytes=0-3'});assert.equal(ranged.status,206);assert.equal(await ranged.text(),'Synt');
+await call(base+'/'+id+'/versions','POST',user('listener1'),{target:'pl'},202);
+const polled=await call('/v1/transcripts','POST',device(keyA),{recordings:{[id]:fp}});assert.equal(polled.recordings[id].pl.state,'requested');
+await call('/v1/memories/'+id+'/text','POST',device(keyA),{fingerprint:fp,target:'pl',language:'pl',text:'Opowieść o morzu.'});
+assert.equal((await call(base+'/'+id,'GET',user('listener2'))).versions.pl.text,'Opowieść o morzu.');
+const listeners=(await call('/v1/storytellers/listeners','GET',device(keyA))).listeners;
+await call('/v1/storytellers/listeners/'+listeners.find(x=>x.name.startsWith('listener1')).id,'DELETE',device(keyA));
+await call(base,'GET',user('listener1'),undefined,404);await call('/api/redeem','POST',user('listener1'),{code:'012345'},403);
+await call(base,'GET',user('listener2'));await call('/v1/storytellers/code','POST',device(keyA),{code:'778899'});
+db.prepare('UPDATE codes SET expires=0').run();await call('/api/redeem','POST',user('new'),{code:'778899'},403);
+for(let i=0;i<5;i++)await call('/api/redeem','POST',user('new'),{code:'123456'},403);
+await call('/api/redeem','POST',user('new'),{code:'123456'},429);
+await call('/v1/storytellers','DELETE',device(keyA));assert.equal(objs.size,0);await call(base,'GET',user('listener2'),undefined,404);
+console.log('Passed isolated Worker tests for family isolation, reusable codes, collisions, expiry, CSRF, revocation, rate limiting, range playback, original and translated text sync.');
