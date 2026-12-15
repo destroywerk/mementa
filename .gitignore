@@ -1,0 +1,10 @@
+.local/
+.venv/
+__pycache__/
+certs/
+.env
+.DS_Store
+*.sqlite3*
+*.pem
+*.key
+*.m4a

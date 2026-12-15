@@ -1,0 +1,4 @@
+faster-whisper==1.2.1
+# faster-whisper 1.2.1 passes an audio-open option removed in PyAV 19.
+av>=14,<19
+argostranslate==1.11.0

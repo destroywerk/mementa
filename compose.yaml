@@ -1,0 +1,23 @@
+services:
+  archive:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "443:8443"
+    volumes:
+      - memories:/archive
+      - ./certs:/run/mementa:ro
+    command:
+      - serve
+      - --family
+      - ${MEMENTA_FAMILY:-Family archive}
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "8443"
+      - --cert
+      - /run/mementa/fullchain.pem
+      - --key
+      - /run/mementa/privkey.pem
+volumes:
+  memories:

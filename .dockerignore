@@ -1,0 +1,8 @@
+*
+!archive.py
+!receiver.py
+!speech.py
+!titles.py
+!requirements-speech.txt
+!static/
+!static/**
