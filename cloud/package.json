@@ -1,1 +1,11 @@
-{"name":"mementa-family-archive","private":true,"type":"module","scripts":{"build":"node scripts/build.mjs","test":"node scripts/build.mjs && node scripts/test.mjs","validate":"node scripts/validate-artifact.mjs"}}
+{
+  "name": "mementa-family-archive",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node scripts/test.mjs && node scripts/build.mjs standalone && node scripts/test-apple.mjs",
+    "validate": "node scripts/validate-artifact.mjs",
+    "build:standalone": "node scripts/build.mjs standalone"
+  }
+}

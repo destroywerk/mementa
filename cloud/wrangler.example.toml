@@ -1,0 +1,25 @@
+name = "mementa-family-archive"
+main = "dist/standalone/index.js"
+compatibility_date = "2025-10-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "archive.example.com", custom_domain = true }]
+
+[build]
+command = "node scripts/build.mjs standalone"
+
+[vars]
+PUBLIC_ORIGIN = "https://archive.example.com"
+APPLE_CLIENT_ID = "com.example.mementa.web"
+APPLE_TEAM_ID = "YOURTEAMID"
+APPLE_KEY_ID = "YOURKEYID"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mementa-family-archive"
+database_id = "REPLACE_WITH_D1_UUID"
+migrations_dir = "drizzle"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "mementa-private-recordings"

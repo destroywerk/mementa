@@ -1,23 +1,43 @@
-# Mementa hosted family archive
+# Mementa family archive
 
-The iPhone holds the storyteller’s device credential in its Keychain and generates six-digit family codes. A listener signs in at the website and enters a current code. Multiple listeners can join during its ten-minute lifetime. Issuing another code replaces the previous one. The phone can list and revoke individual listeners. Removing a listener also expires the current code.
+A storyteller shares a ten-minute, six-digit code from Mementa on their iPhone. Listeners sign in on the website and enter the code. Several listeners can join the same archive. The phone can replace the code, list its listeners, and revoke a listener’s membership. Revocation also expires the current code.
 
-This free pilot runs as a Cloudflare ES module Worker on Sites. D1 stores memberships and transcript metadata. A private R2 binding stores recordings. Listener identity comes from the Sites gateway. The Worker checks the signed-in identity and family membership on every library, text and audio request. Keep the Worker behind the Sites gateway. Forwarded identity headers must come exclusively from an authenticating gateway. Device secrets and code hashes stay out of URLs and source control.
+The Worker checks membership on every library, transcript and audio request. D1 stores memberships and private transcript metadata. R2 stores audio behind the Worker. Each recording and transcript belongs to one family. The current pilot caps storage at 64 MiB per family and supports up to 100 families. Audio and completed translations remain available while the storyteller’s device is offline.
 
-The pilot admits up to 100 family archives and caps each at 64 MiB of audio. One recording can use the full allowance. Code issuance and redemption have rate limits. A code rotation leaves existing memberships active. Revoke a listener on the phone to end their access.
+## Account-owned Cloudflare Worker with Apple sign-in
+
+Open the canonical website in a normal browser, including Safari on iPhone. The listener signs in with Apple and then enters a storyteller's code. This build uses an opaque, seven-day browser session. Account membership follows Apple’s verified subject identifier, including when a listener uses Hide My Email. Changing the provider requires listeners to pair again unless you build an explicit, verified account-linking flow.
+
+1. Configure Sign in with Apple for a primary App ID, an associated web Services ID, a signing key, and the canonical HTTPS domain. Register the exact return URL `https://YOUR-DOMAIN/auth/apple/callback`. Use the Services ID for the website’s client ID.
+2. In your own Cloudflare account, provision a D1 database and private R2 bucket. Keep public bucket access disabled. Copy `wrangler.example.toml` to `wrangler.toml`. Fill in the hostname and storage resources. Set `PUBLIC_ORIGIN` to the matching HTTPS origin without a trailing slash. Set `APPLE_CLIENT_ID`, `APPLE_TEAM_ID` and `APPLE_KEY_ID`. The example uses a custom domain. If using a workers.dev origin, enable it in Wrangler, remove the custom-domain route, and register that exact hostname and return URL with Apple.
+3. Supply the full Apple-issued PKCS#8 `.p8` key as the Worker secret `APPLE_PRIVATE_KEY`. Keep it outside the repository and public assets. Rotate the key by updating the secret and key ID together. The Worker signs a short-lived client assertion for each code exchange.
+4. Apply D1 migrations, build the standalone Worker and deploy it to your account. The commands below act on the resources in your completed local Wrangler configuration. Secret provisioning and deployment are separate operator actions.
+
+```sh
+npx wrangler d1 migrations apply DB --remote
+node scripts/build.mjs standalone
+npx wrangler deploy --dry-run
+npx wrangler deploy
+npx wrangler secret put APPLE_PRIVATE_KEY
+```
+
+The dry run packages the Worker, including the HTML, JavaScript, CSS and artwork. Login returns a configuration error until the secret is available. Before changing the phone’s discovery manifest, sign in on the deployed host with a test Apple account, redeem a temporary code, play a test recording, revoke the listener, and confirm the recording is inaccessible after reload.
+
+Apple returns an authorization code to the callback by form POST. The Worker requires a short-lived browser cookie and a single-use state matching a D1 transaction. It exchanges the code with Apple and verifies the identity token’s RSA signature, key ID, issuer, web audience, nonce, and timestamps. Browser sessions use random tokens in Secure, HttpOnly cookies. D1 stores their hashes. Sign-out revokes the server session. [Apple web configuration](https://developer.apple.com/documentation/signinwithapple/configuring-your-webpage-for-sign-in-with-apple) · [Apple token exchange](https://developer.apple.com/documentation/signinwithapplerestapi/generate-and-validate-tokens) · [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+## Sites deployment
+
+The default `node scripts/build.mjs` command targets the Sites gateway. It uses the gateway’s authenticated ChatGPT identity and its sign-in and sign-out routes. Use this artifact only behind Sites, which authenticates calls and controls its identity headers. Account-owned Wrangler deployments target `dist/standalone/index.js`, which authenticates browser sessions directly. Each build compiles its provider separately.
 
 ## Speech and translation
 
-Recordings can play as soon as their audio syncs. Original text appears when the storyteller’s iPhone syncs speech recognition. Choosing a language opens a synced translation immediately. Supported Chrome browsers can translate on the listener’s own device. Where that is unavailable, the site requests a translation from the storyteller’s iPhone. The reader shows the pending state until text arrives. Native Apple login, subscription billing and a server-side inference provider require separate production configuration. The pilot uses ChatGPT sign-in.
+The storyteller's phone syncs recognized speech and generated translations. Selecting a language opens an existing translation or starts processing. Supported Chrome browsers can translate locally. Other browsers request a translation from the storyteller's phone. The reader shows when the phone has yet to sync the requested text. Subscription billing is a separate production integration.
 
-## Build and test
+## Local verification
 
-Run with Node 24. The build packages the public web assets into the Worker module. Tests use temporary in-memory SQLite and object storage with synthetic users and audio.
+Use Node 24. The tests use temporary SQLite and private object-storage fixtures, synthetic users, and locally generated signing keys. The mock Apple service verifies the ES256 client assertion and returns signed identity tokens for validation. No Apple account or Cloudflare deployment is required.
 
 ```sh
-node scripts/build.mjs
+npm test
 node scripts/validate-artifact.mjs
-node scripts/test.mjs
 ```
-
-The Site's migration files live under `drizzle/`. Its logical storage bindings are `DB` and `BUCKET`. Publish the built artifact and migrations through Sites. Point the iPhone's `archive.json` manifest at the live HTTPS origin after mobile API access is enabled. The storyteller's secret stays on the phone. Each family member signs in to the website with their own account.
