@@ -4,9 +4,9 @@ Mementa lets a storyteller share voice recordings and transcripts with people th
 
 ## Hosted family pilot
 
-On the storyteller’s iPhone, open Mementa, enable family sharing and generate a six-digit code. A listener opens the [family website](https://mementa-family-archive.beamypetal16.chatgpt.site), signs in, and enters those digits. Several listeners can use the same code within ten minutes. The storyteller can revoke individual listeners from the phone. Listening and reading are restricted to members of that family.
+On the storyteller’s iPhone, open Mementa, enable family sharing and generate a six-digit code. A listener opens the [family website](https://mementa-family.destroywerk.workers.dev), signs in, and enters those digits. Several listeners can use the same code within ten minutes. The storyteller can revoke individual listeners from the phone. Listening and reading are restricted to members of that family.
 
-The hosted pilot uses private object storage for audio and separate memberships for each family. Audio, original text and completed translations stay available while the storyteller’s phone is offline. New transcripts and some translations depend on the phone syncing its results. Selecting a language starts translation automatically. The pilot uses ChatGPT sign-in. See the [cloud application and deployment guide](cloud/README.md) for the storage limits and processing details.
+The hosted pilot uses private object storage for audio and separate memberships for each family. Audio, original text and completed translations stay available while the storyteller’s phone is offline. New transcripts and some translations depend on the phone syncing its results. Selecting a language starts translation automatically. The account-owned pilot uses Sign in with Apple. See the [cloud application and deployment guide](cloud/README.md) for the storage limits and processing details.
 
 ## Self-hosted edition
 
@@ -40,7 +40,7 @@ Use a persistent server with a DNS hostname, a current trusted TLS certificate, 
 1. Point your chosen hostname at the server and allow inbound TCP port 443.
 2. Install Docker with the Compose plugin. Clone this repository on the server. Create a `certs/` directory containing a readable `fullchain.pem` and its matching private `privkey.pem`. Supply complete files, including the certificate chain. Keep the private key and backups outside version control.
 3. Run the commands below. The owner command prompts for a password. Model downloads require internet access and several GB of disk. Allow additional storage for recordings, transcripts and backups. The service keeps its archive and models in the named `memories` volume.
-4. Visit your hostname over HTTPS, sign in and check the library. After validating the address, update the repository-root `archive.json` on `main` with the real public HTTPS origin, for example `{"archiveURL":"https://archive.example.org"}`. The phone reads that manifest before pairing. The address is public, so put only the origin in it. The default `null` means a remote archive has yet to be configured.
+4. Visit your hostname over HTTPS, sign in and check the library. After validating the address, update the repository-root `archive.json` on `main` with the real public HTTPS origin, for example `{"archiveURL":"https://archive.example.org"}`. The phone reads that manifest before pairing. The address is public, so put only the origin in it. Setting the origin to `null` disables discovery for that deployment.
 5. Choose **Pair an iPhone** and enter the code on the phone. Create family invitations from the reachable HTTPS address.
 
 ```sh
