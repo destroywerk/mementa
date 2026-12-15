@@ -37,13 +37,6 @@ async function storyteller(req,db) {
   const row=await db.prepare("SELECT id,name,deleting FROM families WHERE device_hash=?").bind(await hash(deviceSecret(req))).first();
   requireValue(row,401,"Connect this iPhone to its archive.");return row;
 }
-function identity(req) {
-  const user=req.headers.get("oai-authenticated-user-id"), email=req.headers.get("oai-authenticated-user-email");
-  requireValue(user && email,401,"Sign in to listen to a family archive.");
-  let name=req.headers.get("oai-authenticated-user-full-name");
-  if(name && req.headers.get("oai-authenticated-user-full-name-encoding")==="percent-encoded-utf-8"){try{name=decodeURIComponent(name);}catch{name=null;}}
-  return {user,name:(name||email).slice(0,160)};
-}
 function memberAction(req) {
   requireValue(req.headers.get("Origin")===new URL(req.url).origin && req.headers.get("X-Mementa-Action")==="portal",403,"Use the family website for this action.");
 }
@@ -158,7 +151,7 @@ async function upload(req,env,fid,id) {
 }
 async function website(req,env,url) {
   const db=env.DB,p=url.pathname,m=req.method;
-  const viewer=identity(req);
+  const viewer=await identity(req,env);
   if(m!=="GET"&&m!=="HEAD")memberAction(req);
   if(p==="/api/session" && m==="GET") {
     const rows=await db.prepare("SELECT f.id,f.name FROM listeners l JOIN families f ON f.id=l.family WHERE l.account=? AND f.deleting=0 ORDER BY f.name,f.id").bind(viewer.user).all();
@@ -214,6 +207,7 @@ export default {
         const [type,encoded]=assets[p];
         return new Response(req.method==="HEAD"?null:Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),{headers:{...common,"Content-Type":type,"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","Cache-Control":p==="/"?"no-store":"public,max-age=300"}});
       }
+      if(p.startsWith("/auth/"))return await authRoutes(req,env,url);
       if(p.startsWith("/v1/"))return await deviceRoutes(req,env,url);
       if(p.startsWith("/api/"))return await website(req,env,url);
       return answer({error:"Page not found."},404);
