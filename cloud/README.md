@@ -25,6 +25,10 @@ The dry run packages the Worker, including the HTML, JavaScript, CSS and artwork
 
 Apple returns an authorization code to the callback by form POST. The Worker requires a short-lived browser cookie and a single-use state matching a D1 transaction. It exchanges the code with Apple and verifies the identity token’s RSA signature, key ID, issuer, web audience, nonce, and timestamps. Browser sessions use random tokens in Secure, HttpOnly cookies. D1 stores their hashes. Sign-out revokes the server session. [Apple web configuration](https://developer.apple.com/documentation/signinwithapple/configuring-your-webpage-for-sign-in-with-apple) · [Apple token exchange](https://developer.apple.com/documentation/signinwithapplerestapi/generate-and-validate-tokens) · [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 
+### Native iPhone listener
+
+The iPhone posts to `/auth/native/challenge`, receives `{challenge, nonce}`, and passes the nonce unchanged to Apple's authorization request. It posts `{challenge, identityToken}` to `/auth/native/session` with JSON content type. The standalone Worker consumes the challenge once within ten minutes. It verifies Apple's signature, issuer, expiry, nonce and the fixed app audience `app.mementa.recorder` before returning `{token}`. The phone sends this opaque seven-day token as `Cookie: __Host-mementa-session=<token>` to the archive over HTTPS. Website and native listeners share family memberships when Apple groups the Services ID with the app's primary App ID. Both clients can revoke their current session through `POST /auth/logout` with the archive's Origin header.
+
 ## Sites deployment
 
 The default `node scripts/build.mjs` command targets the Sites gateway. It uses the gateway’s authenticated ChatGPT identity and its sign-in and sign-out routes. Use this artifact only behind Sites, which authenticates calls and controls its identity headers. Account-owned Wrangler deployments target `dist/standalone/index.js`, which authenticates browser sessions directly. Each build compiles its provider separately.
