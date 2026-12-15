@@ -1,5 +1,6 @@
 // Included only in the standalone Worker. Sites builds use sites-auth.js.
 const appleIssuer = "https://appleid.apple.com";
+const nativeAudience = "app.mementa.recorder";
 const flowCookie = "__Host-mementa-apple-flow";
 const sessionCookie = "__Host-mementa-session";
 const flowAge = 600;
@@ -166,18 +167,52 @@ async function finishApple(req, env, returnURL, diagnostic) {
   const tokens = await response.json();
   diagnostic.step = "identity";
   const claims = await appleClaims(tokens.id_token, env.APPLE_CLIENT_ID, flow.nonce);
-  const validEmail = claims.email_verified === true || claims.email_verified === "true";
-  const name = validEmail && typeof claims.email === "string" ? claims.email.slice(0,160) : "Apple listener";
   diagnostic.step = "session";
-  const session = randomToken(), previous = readCookie(req, sessionCookie);
-  const changes = [env.DB.prepare("INSERT INTO apple_sessions VALUES (?,?,?,?)").bind(await hash(session), "apple:" + claims.sub, name, now() + sessionAge)];
-  if (previous) changes.push(env.DB.prepare("DELETE FROM apple_sessions WHERE token_hash=?").bind(await hash(previous)));
-  await env.DB.batch(changes);
+  const session = await issueAppleSession(req, env, claims);
   cookies.push(cookie(sessionCookie, session, sessionAge));
   return redirectTo("/", cookies);
 }
 
+async function issueAppleSession(req, env, claims) {
+  const validEmail = claims.email_verified === true || claims.email_verified === "true";
+  const name = validEmail && typeof claims.email === "string" ? claims.email.slice(0,160) : "Apple listener";
+  const session = randomToken(), previous = readCookie(req, sessionCookie);
+  const changes = [env.DB.prepare("INSERT INTO apple_sessions VALUES (?,?,?,?)").bind(await hash(session), "apple:" + claims.sub, name, now() + sessionAge)];
+  if (previous) changes.push(env.DB.prepare("DELETE FROM apple_sessions WHERE token_hash=?").bind(await hash(previous)));
+  await env.DB.batch(changes);
+  return session;
+}
+
+async function nativeSignIn(req, env, url) {
+  requireValue(req.method === "POST", 405, "Use POST to sign in.");
+  requireValue(url.protocol === "https:" && url.origin === env.PUBLIC_ORIGIN, 400, "Open the registered archive.");
+  const db = env.DB;
+  if (url.pathname === "/auth/native/challenge") {
+    await limit(db, "apple-native-start", callerIP(req), 40, flowAge);
+    const challenge = randomToken(), nonce = randomToken(), stamp = now();
+    await db.batch([
+      db.prepare("DELETE FROM apple_native_challenges WHERE expires<=?").bind(stamp),
+      db.prepare("DELETE FROM apple_sessions WHERE expires<=?").bind(stamp),
+      db.prepare("INSERT INTO apple_native_challenges (challenge_hash,nonce,expires) VALUES (?,?,?)")
+        .bind(await hash(challenge), nonce, stamp + flowAge)
+    ]);
+    return answer({challenge, nonce});
+  }
+  await limit(db, "apple-native-finish", callerIP(req), 60, flowAge);
+  const {challenge, identityToken} = await body(req, 18000);
+  requireValue(typeof challenge === "string" && /^[a-zA-Z0-9_-]{43}$/.test(challenge), 400, "Start Apple sign-in again.");
+  const row = await db.prepare("DELETE FROM apple_native_challenges WHERE challenge_hash=? AND expires>? RETURNING nonce")
+    .bind(await hash(challenge), now()).first();
+  requireValue(row, 401, "Start Apple sign-in again.");
+  const claims = await appleClaims(identityToken, nativeAudience, row.nonce);
+  const token = await issueAppleSession(req, env, claims);
+  return answer({token});
+}
+
 async function authRoutes(req, env, url) {
+  if (url.pathname === "/auth/native/challenge" || url.pathname === "/auth/native/session") {
+    return nativeSignIn(req, env, url);
+  }
   if (url.pathname === "/auth/logout" && req.method === "POST") {
     requireValue(url.origin === env.PUBLIC_ORIGIN && req.headers.get("Origin") === url.origin, 403, "Sign out from the family website.");
     const token = readCookie(req, sessionCookie);
