@@ -240,7 +240,11 @@ function drawTranscript() {
     }
   }
 }
-$("translation").onchange = event => { state.target = event.target.value; drawTranscript(); };
+$("translation").onchange = event => {
+  state.target = event.target.value;
+  drawTranscript();
+  if (state.target !== "original" && !state.memory.versions[state.target]) $("process").click();
+};
 $("process").onclick = async () => {
   $("process").disabled = true;
   const id = state.current;

@@ -24,7 +24,7 @@ nav { margin-left:auto; display:flex; gap:.45rem; align-items:center }
 #invite,#logout { border:1px solid var(--edge); background:var(--paper) }
 main { width:min(91%,1420px); margin:0 auto; padding:clamp(1.5rem,3.5vw,3.5rem) 0 4rem }
 .entry { display:grid; grid-template-columns:1.08fr 1fr; width:min(100%,1150px); min-height:clamp(32rem,68vh,42rem); margin:1.7vh auto; overflow:hidden; border-radius:26px; background:#fff; box-shadow:0 0 0 1px #191b2310,0 20px 90px #26203f0c }
-.album-art { position:relative; background:#0c0b13 url('/refraction.jpg') 45% 55%/cover; isolation:isolate }
+.album-art { position:relative; background:#0c0b13 url('/pastel-light.jpg') 45% 55%/cover; isolation:isolate }
 .album-art::after,.player-art::after { content:""; position:absolute; inset:0; background:linear-gradient(120deg,#1a154222,transparent 45%,#06061433); pointer-events:none }
 .entry-body { align-self:center; padding:clamp(2rem,4.6vw,5rem) }
 .entry-body h1 { font-size:clamp(2.65rem,4.2vw,4.35rem); line-height:1.01; letter-spacing:-.065em; max-width:8em }
@@ -36,7 +36,7 @@ input { width:100%; padding:.75rem .9rem }
 .collection-title { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:clamp(1.4rem,3.5vw,3rem) }
 .family { color:var(--muted); font-size:1.03rem; font-weight:550; margin-bottom:.5rem; overflow-wrap:anywhere }
 .collection-title h1 { font-size:clamp(2.6rem,5vw,5.3rem); letter-spacing:-.073em }
-.art-strip { width:clamp(100px,20vw,290px); height:clamp(64px,7.6vw,108px); border-radius:100px; background:#141220 url('/refraction.jpg') center 43%/cover }
+.art-strip { width:clamp(100px,20vw,290px); height:clamp(64px,7.6vw,108px); border-radius:100px; background:#141220 url('/pastel-light.jpg') center 43%/cover }
 .workspace { display:grid; grid-template-columns:minmax(17rem,.73fr) minmax(0,1.75fr); align-items:start; gap:clamp(1rem,2vw,2rem) }
 .library,.detail { min-width:0; border:1px solid var(--edge); border-radius:20px; background:#fff }
 .library { padding:1.2rem; position:sticky; top:1rem }
@@ -61,7 +61,7 @@ input { width:100%; padding:.75rem .9rem }
 .records.grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,8rem),1fr)); gap:.55rem }
 .records.grid .record { min-width:0; display:flex; flex-direction:column; align-items:stretch; padding:.45rem; background:#f5f5f8; border:1px solid var(--edge) }
 .records.grid .record[aria-current=true] { background:var(--lavender); border-color:var(--violet) }
-.records.grid .cover { display:block; aspect-ratio:4/3; border-radius:7px; margin-bottom:.55rem; background:#15131c url('/refraction.jpg') 50% 25%/150% auto }
+.records.grid .cover { display:block; aspect-ratio:4/3; border-radius:7px; margin-bottom:.55rem; background:#15131c url('/pastel-light.jpg') 50% 25%/150% auto }
 .records.grid .crop-1 { background-position:15% 44% }
 .records.grid .crop-2 { background-position:95% 65% }
 .records.grid .crop-3 { background-position:45% 85% }
@@ -75,7 +75,7 @@ input { width:100%; padding:.75rem .9rem }
 .snippet { margin-top:.5rem; font-weight:400 }
 .detail { padding:clamp(.8rem,1.5vw,1.55rem); box-shadow:0 12px 34px #26203f06 }
 .playback { display:grid; grid-template-columns:minmax(5rem,.48fr) minmax(0,1fr); min-height:210px; overflow:hidden; border-radius:15px; color:white; background:#171621 }
-.player-art { position:relative; background:#171621 url('/refraction.jpg') 48% 49%/cover }
+.player-art { position:relative; background:#171621 url('/pastel-dark.jpg') 48% 49%/cover }
 .player-content { align-self:center; padding:clamp(1.1rem,2vw,2.15rem) }
 .datum { font-size:.9rem; font-weight:520; color:#d1cfde }
 #title { font-size:clamp(1.8rem,3.1vw,3.3rem); letter-spacing:-.055em; overflow-wrap:anywhere; margin:.45rem 0 .7rem; line-height:1.05 }
@@ -102,7 +102,7 @@ select { padding:.45rem .65rem; margin-left:.3rem; max-width:100%; min-height:42
 .word:hover,.word:focus-visible { color:var(--ink); background:var(--lavender) }
 .empty { max-width:30rem; margin:clamp(2rem,5vw,5rem) auto; text-align:center; padding:0 1rem }
 .empty h2 { font-size:1.9rem; letter-spacing:-.048em }
-.empty-art { width:72px; height:72px; margin:0 auto 1.45rem; border-radius:22px; background:#171621 url('/refraction.jpg') 55% 53%/cover }
+.empty-art { width:72px; height:72px; margin:0 auto 1.45rem; border-radius:22px; background:#171621 url('/pastel-light.jpg') 55% 53%/cover }
 dialog { width:min(92vw,29rem); border:1px solid var(--edge); border-radius:19px; padding:1.6rem; color:var(--ink); background:var(--paper); box-shadow:0 22px 65px #13112030 }
 dialog::backdrop { background:#15132599; backdrop-filter:blur(5px) }
 .modal-header { display:flex; align-items:center; justify-content:space-between; gap:.8rem; margin-bottom:.9rem }
