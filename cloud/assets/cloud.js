@@ -11,7 +11,17 @@ const report=e=>{$("error").textContent=e.message;};
 async function init(familyID) {
   try {
     const session=await api("/api/session");$("nav").hidden=false;$("signin").hidden=true;
-    $("family").replaceChildren(...session.families.map(f=>new Option(f.name,f.id)));
+    const families = session.families;
+    const counts = new Map();
+    const seen = new Map();
+    for (const family of families) counts.set(family.name, (counts.get(family.name) || 0) + 1);
+    const options = families.map(({ name, id }) => {
+      const index = (seen.get(name) || 0) + 1;
+      seen.set(name, index);
+      return new Option(counts.get(name) > 1 ? name + " " + index : name, id);
+    });
+    $("family").replaceChildren(...options);
+    $("archive-switcher").hidden = families.length < 2;
     if(session.families.length){$("family").value=familyID||session.families[0].id;await openFamily();}
     else join();
   } catch(e) {
