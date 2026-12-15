@@ -34,9 +34,10 @@ const grants = new Map();
 globalThis.fetch = async (url, init={}) => {
   if(url===issuer+"/auth/keys") return Response.json({keys:[jwk]});
   assert.equal(url, issuer+"/auth/token");
+  assert.equal(init.redirect, "manual");
   assert.equal(init.headers["Content-Type"],"application/x-www-form-urlencoded");
   const submitted = new URLSearchParams(init.body);
-  assert.equal(init.method,"POST"); assert.equal(init.redirect,"error");
+  assert.equal(init.method,"POST"); assert.equal(init.redirect,"manual");
   assert.equal(submitted.get("redirect_uri"),origin+"/auth/apple/callback");
   assert.equal(submitted.get("client_id"),env.APPLE_CLIENT_ID);
   assert.equal(submitted.get("grant_type"),"authorization_code");
