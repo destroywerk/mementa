@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f7fa">
+  <meta name="theme-color" content="#faf5ed">
   <title>Mementa · Family archive</title>
   <link rel="stylesheet" href="/portal.css">
   <script src="/portal.js" defer></script>
@@ -40,7 +40,7 @@
       <aside class="library" aria-label="Recording library">
         <label class="search" for="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search memories" aria-label="Search titles, tags and transcripts"></label>
         <div id="filters" class="filters" aria-label="Filter by tags"></div>
-        <div class="countline"><h2 id="count">Recordings</h2><button class="link" id="refresh" type="button">Refresh</button></div>
+        <div class="countline"><h2 id="count">Recordings</h2><button class="action-button" id="refresh" type="button">Refresh</button></div>
         <div class="view-switch" role="group" aria-label="Recording layout">
           <button id="list-view" type="button" aria-pressed="true" aria-controls="list">List</button>
           <button id="grid-view" type="button" aria-pressed="false" aria-controls="list">Grid</button>
@@ -67,7 +67,7 @@
               </div>
             </div>
           </section>
-          <div class="audio-actions"><a id="download" class="link" download>Download audio</a><button id="print" class="link" type="button">Print transcript</button><button class="link admin" id="delete" type="button">Delete recording</button></div>
+          <div class="audio-actions"><a id="download" class="action-button" download>Download audio</a><button id="print" class="action-button" type="button">Print transcript</button><button class="action-button admin" id="delete" type="button">Delete recording</button></div>
           <div class="transcript-head"><h3>Transcript</h3><label class="language-label">Read in <select id="translation" aria-label="Transcript language"></select></label></div>
           <p id="transcript-status" class="status" role="status"></p>
           <button id="process" type="button" class="outline" hidden></button>
