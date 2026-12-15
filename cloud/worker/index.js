@@ -1,0 +1,222 @@
+const utf8 = new TextEncoder();
+const targets = new Set(["en","es","fr","de","pl"]);
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const hex = buffer => [...new Uint8Array(buffer)].map(i => i.toString(16).padStart(2,"0")).join("");
+const hash = async value => hex(await crypto.subtle.digest("SHA-256",utf8.encode(value)));
+const now = () => Math.floor(Date.now()/1000);
+const common = {"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"};
+const answer = (body={},status=200) => Response.json(body,{status,headers:common});
+class Problem extends Error {
+  constructor(status,message) {super(message);this.status=status;}
+}
+function requireValue(condition,status,message) {if (!condition) throw new Problem(status,message);}
+async function body(request,limit=8192) {
+  requireValue(request.headers.get("Content-Type")?.includes("application/json"),415,"Send JSON.");
+  const reader=request.body?.getReader(); requireValue(reader,400,"Missing request.");
+  const decoder=new TextDecoder(); let length=0, str="";
+  for (;;) {
+    const {done,value}=await reader.read(); if(done) break;
+    length+=value.length; if(length>limit){await reader.cancel(); throw new Problem(413,"Request is too large.");}
+    str+=decoder.decode(value,{stream:true});
+  }
+  try {const data=JSON.parse(str+decoder.decode());if(!data || Array.isArray(data)||typeof data!=="object")throw Error();return data;}
+  catch {throw new Problem(400,"Invalid request.");}
+}
+function deviceSecret(request) {
+  const match=/^Bearer ([a-zA-Z0-9_-]{43,128})$/.exec(request.headers.get("Authorization")||"");
+  requireValue(match,401,"Connect this iPhone to its archive."); return match[1];
+}
+async function limit(db,action,key,max,seconds) {
+  const stamp=now(), slot=Math.floor(stamp/seconds), id=action+":"+await hash(key)+":"+slot;
+  const row=await db.prepare("INSERT INTO limits VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1 WHERE count<? RETURNING count").bind(id,(slot+1)*seconds,max).first();
+  requireValue(row,429,"Please try again later.");
+  if(Math.random()<0.02) await db.prepare("DELETE FROM limits WHERE expires < ?").bind(stamp).run();
+}
+function callerIP(req) {return req.headers.get("CF-Connecting-IP") || "unknown";}
+async function storyteller(req,db) {
+  const row=await db.prepare("SELECT id,name,deleting FROM families WHERE device_hash=?").bind(await hash(deviceSecret(req))).first();
+  requireValue(row,401,"Connect this iPhone to its archive.");return row;
+}
+function identity(req) {
+  const user=req.headers.get("oai-authenticated-user-id"), email=req.headers.get("oai-authenticated-user-email");
+  requireValue(user && email,401,"Sign in to listen to a family archive.");
+  let name=req.headers.get("oai-authenticated-user-full-name");
+  if(name && req.headers.get("oai-authenticated-user-full-name-encoding")==="percent-encoded-utf-8"){try{name=decodeURIComponent(name);}catch{name=null;}}
+  return {user,name:(name||email).slice(0,160)};
+}
+function memberAction(req) {
+  requireValue(req.headers.get("Origin")===new URL(req.url).origin && req.headers.get("X-Mementa-Action")==="portal",403,"Use the family website for this action.");
+}
+async function deviceRoutes(req,env,url) {
+  const db=env.DB,p=url.pathname,m=req.method,ip=callerIP(req);
+  if(m==="POST" && p==="/v1/storytellers") {
+    const secret=await hash(deviceSecret(req)), input=await body(req);
+    let row=await db.prepare("SELECT id,name,deleting FROM families WHERE device_hash=?").bind(secret).first();
+    if(!row) {
+      await limit(db,"register",ip,8,86400);
+      const name=typeof input.familyName==="string" && input.familyName.trim()?input.familyName.trim().slice(0,90):"My family";
+      await db.prepare("INSERT OR IGNORE INTO families(id,device_hash,name) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM families)<100").bind(crypto.randomUUID(),secret,name).run();
+      row=await db.prepare("SELECT id,name,deleting FROM families WHERE device_hash=?").bind(secret).first();
+      requireValue(row,429,"The family pilot is full.");
+    }
+    requireValue(!row.deleting,409,"Archive removal is in progress.");return answer({familyID:row.id,familyName:row.name});
+  }
+  const family=await storyteller(req,db), fid=family.id;
+  if(m==="DELETE" && p==="/v1/storytellers") {
+    await db.prepare("UPDATE families SET deleting=1 WHERE id=?").bind(fid).run();
+    const list=await db.prepare("SELECT object_key FROM memories WHERE family=?").bind(fid).all();
+    for(let pos=0;pos<list.results.length;pos+=100)await env.BUCKET.delete(list.results.slice(pos,pos+100).map(row=>row.object_key));
+    await db.batch(["versions","memories","codes","listeners","families"].map(t=>db.prepare("DELETE FROM "+t+" WHERE "+(t==="families"?"id":"family")+"=?").bind(fid)));
+    return answer();
+  }
+  requireValue(!family.deleting,409,"Archive removal is in progress.");
+  if(m==="POST" && p==="/v1/storytellers/code") {
+    const {code}=await body(req);requireValue(typeof code==="string"&&/^\d{6}$/.test(code),400,"Choose six digits.");
+    await limit(db,"issue",fid,30,600);
+    const expiry=now()+600;
+    try {
+      await db.batch([db.prepare("DELETE FROM codes WHERE expires<=? OR family=?").bind(now(),fid),db.prepare("INSERT INTO codes VALUES (?,?,?)").bind(await hash(code),fid,expiry)]);
+    } catch (e) {if(/UNIQUE/i.test(e.message))throw new Problem(409,"Generate another code.");throw e;}
+    return answer({code,expiresAt:new Date(expiry*1000).toISOString().replace(".000Z","Z")});
+  }
+  if(m==="GET" && p==="/v1/storytellers/listeners") {
+    const result=await db.prepare("SELECT id,name FROM listeners WHERE family=? ORDER BY name,id").bind(fid).all();return answer({listeners:result.results});
+  }
+  if(m==="DELETE" && p.startsWith("/v1/storytellers/listeners/")) {
+    const id=p.split("/").pop();requireValue(uuid.test(id),404,"Unknown listener.");
+    await db.batch([db.prepare("DELETE FROM listeners WHERE family=? AND id=?").bind(fid,id),db.prepare("DELETE FROM codes WHERE family=?").bind(fid)]);return answer();
+  }
+  if(m==="POST" && p==="/v1/transcripts") {
+    const {recordings,known={}}=await body(req,24576); requireValue(recordings && typeof recordings==="object" && !Array.isArray(recordings)&&Object.keys(recordings).length<=64,400,"Invalid recordings.");
+    const result={};
+    for(const [id,fp] of Object.entries(recordings)) {
+      requireValue(uuid.test(id)&&typeof fp==="string"&&/^[a-f0-9]{64}$/.test(fp),400,"Invalid recording.");
+      const rows=await db.prepare("SELECT v.target,v.state,v.language,v.text,v.title FROM versions v JOIN memories m ON m.family=v.family AND m.id=v.memory AND m.fingerprint=v.fingerprint WHERE v.family=? AND v.memory=? AND v.fingerprint=?").bind(fid,id.toLowerCase(),fp).all();
+      if(!rows.results.length)continue;
+      result[id]={}; for(const v of rows.results) {
+        const ready=v.state==="ready"&&!(Array.isArray(known?.[id])&&known[id].includes(v.target));
+        result[id][v.target]=ready?{state:v.state,language:v.language,text:v.text,suggestedTitle:v.title}:{state:v.state};
+      }
+    }
+    return answer({recordings:result});
+  }
+  const match=/^\/v1\/memories\/([^/]+)(?:\/(text|versions))?$/.exec(p);
+  requireValue(match && uuid.test(match[1]),404,"Unknown recording.");const id=match[1].toLowerCase();
+  if(m==="PUT" && !match[2]) return upload(req,env,fid,id);
+  requireValue(m==="POST" && match[2],404,"Unknown recording action.");
+  const input=await body(req,300000);const mem=await db.prepare("SELECT fingerprint FROM memories WHERE family=? AND id=?").bind(fid,id).first();
+  requireValue(mem && mem.fingerprint===input.fingerprint,404,"Recording has not synced.");
+  const target=input.target || "original";requireValue(target==="original"||targets.has(target),400,"Unsupported translation language.");
+  if(match[2]==="versions") {await requestVersion(db,fid,id,mem.fingerprint,target);return answer({},202);}
+  requireValue(typeof input.text==="string" && input.text.trim() && input.text.length<=200000,400,"Invalid transcript text.");
+  requireValue(typeof input.language==="string" && /^[a-z]{2,3}([_-][a-zA-Z]{2,8})*$/.test(input.language),400,"Invalid transcript language.");
+  requireValue(target==="original" || input.language.split(/[-_]/)[0]===target,400,"Translation language does not match.");
+  const title=target==="original" && typeof input.suggestedTitle==="string"?input.suggestedTitle.trim().slice(0,140):null;
+  await db.prepare("INSERT INTO versions VALUES (?,?,?,?,'ready',?,?,?) ON CONFLICT(family,memory,fingerprint,target) DO UPDATE SET state='ready',language=excluded.language,text=excluded.text,title=excluded.title").bind(fid,id,mem.fingerprint,target,input.language,input.text.trim(),title).run();
+  return answer();
+}
+async function requestVersion(db,fid,id,fp,target) {
+  requireValue(target==="original"||targets.has(target),400,"Unsupported translation language.");
+  if(target!=="original") {
+    const original=await db.prepare("SELECT state FROM versions WHERE family=? AND memory=? AND fingerprint=? AND target='original'").bind(fid,id,fp).first();
+    requireValue(original?.state==="ready",409,"Wait for the original transcript.");
+  }
+  await db.prepare("INSERT OR IGNORE INTO versions VALUES (?,?,?,?,?,NULL,NULL,NULL)").bind(fid,id,fp,target,target==="original"?"awaiting-device":"requested").run();
+}
+async function upload(req,env,fid,id) {
+  const db=env.DB, size=Number(req.headers.get("Content-Length")), encoded=req.headers.get("X-Mementa-Metadata")||"";
+  requireValue(Number.isSafeInteger(size)&&size>0&&size<=64*1024*1024 && req.body,413,"A pilot recording can be up to 64 MB.");
+  requireValue(encoded.length<=16000,400,"Recording metadata is too large.");let meta;
+  try {meta=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))));} catch {throw new Problem(400,"Invalid recording metadata.");}
+  requireValue(meta&&String(meta.id).toLowerCase()===id&&Number.isFinite(meta.duration)&&meta.duration>=0&&typeof meta.created==="string"&&Number.isFinite(Date.parse(meta.created))&&Array.isArray(meta.tags)&&meta.tags.length<=100&&meta.tags.every(t=>typeof t==="string"&&t.length<=120)&&(meta.title==null || typeof meta.title==="string"&&meta.title.length<=500),400,"Invalid recording metadata.");
+  meta={id,title:meta.title||null,tags:meta.tags,created:meta.created,duration:meta.duration};
+  const existing=await db.prepare("SELECT object_key,fingerprint,bytes FROM memories WHERE family=? AND id=?").bind(fid,id).first();
+  await limit(db,"upload",fid,240,3600);
+  const used=await db.prepare("SELECT SUM(bytes) AS used FROM memories WHERE family=?").bind(fid).first();
+  requireValue(Number(used.used||0)+size-Number(existing?.bytes||0)<=64*1024*1024,413,"Your family’s pilot storage is full.");
+  const object=fid+"/"+id+"/"+crypto.randomUUID(), [toR2,toDigest]=req.body.tee();
+  const digest=new crypto.DigestStream("SHA-256");
+  const fixed=new FixedLengthStream(size);
+  const [stored,,,fp]=await Promise.all([env.BUCKET.put(object,fixed.readable,{httpMetadata:{contentType:"audio/mp4"}}),toR2.pipeTo(fixed.writable),toDigest.pipeTo(digest),digest.digest.then(hex)]);
+  try {
+    requireValue(stored.size===size,400,"Transfer was interrupted.");
+    const keep=existing?.fingerprint===fp?existing.object_key:object;
+    const capacity="(SELECT COALESCE(SUM(bytes),0) FROM memories WHERE family=? AND id<>?)+?<=67108864 AND EXISTS(SELECT 1 FROM families WHERE id=? AND deleting=0)";
+    const sql=existing?
+      "UPDATE memories SET metadata=?,fingerprint=?,object_key=?,bytes=? WHERE family=? AND id=? AND object_key=? AND "+capacity:
+      "INSERT OR IGNORE INTO memories(metadata,fingerprint,object_key,bytes,family,id) SELECT ?,?,?,?,?,? WHERE "+capacity;
+    const args=[JSON.stringify(meta),fp,keep,size,fid,id];if(existing)args.push(existing.object_key);args.push(fid,id,size,fid);
+    const result=await db.batch([db.prepare(sql).bind(...args), db.prepare("INSERT OR IGNORE INTO versions SELECT family,id,fingerprint,'original','awaiting-device',NULL,NULL,NULL FROM memories WHERE family=? AND id=? AND fingerprint=?").bind(fid,id,fp)]);
+    requireValue(result[0].meta.changes===1,409,"The recording changed. Retry upload.");
+    if(keep!==object)await env.BUCKET.delete(object);
+    else if(existing && existing.object_key!==object)await env.BUCKET.delete(existing.object_key);
+  } catch(e) {
+    const active=await db.prepare("SELECT object_key FROM memories WHERE family=? AND id=?").bind(fid,id).first();
+    if(active?.object_key!==object)await env.BUCKET.delete(object);throw e;
+  }
+  return answer();
+}
+async function website(req,env,url) {
+  const db=env.DB,p=url.pathname,m=req.method;
+  const viewer=identity(req);
+  if(m!=="GET"&&m!=="HEAD")memberAction(req);
+  if(p==="/api/session" && m==="GET") {
+    const rows=await db.prepare("SELECT f.id,f.name FROM listeners l JOIN families f ON f.id=l.family WHERE account=? AND f.deleting=0 ORDER BY name").bind(viewer.user).all();
+    return answer({name:viewer.name,families:rows.results});
+  }
+  if(p==="/api/redeem" && m==="POST") {
+    await limit(db,"redeem-account",viewer.user,6,600);await limit(db,"redeem-ip",callerIP(req),24,600);
+    const {code}=await body(req);requireValue(typeof code==="string"&&/^\d{6}$/.test(code),400,"Enter the six-digit code from the storyteller’s iPhone.");
+    const codeHash=await hash(code),stamp=now();
+    await db.prepare("INSERT OR IGNORE INTO listeners(id,family,account,name) SELECT ?,family,?,? FROM codes WHERE code_hash=? AND expires>?").bind(crypto.randomUUID(),viewer.user,viewer.name,codeHash,stamp).run();
+    const found=await db.prepare("SELECT c.family FROM codes c JOIN listeners l ON l.family=c.family AND l.account=? WHERE c.code_hash=? AND c.expires>?").bind(viewer.user,codeHash,stamp).first();
+    requireValue(found,403,"This code is incorrect or expired. Ask the storyteller for a new one.");return answer({familyID:found.family});
+  }
+  const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions))?)?$/.exec(p);
+  requireValue(match&&uuid.test(match[1]),404,"Unknown archive.");const [,fid,rawID,action]=match;
+  const membership=await db.prepare("SELECT l.id FROM listeners l JOIN families f ON f.id=l.family WHERE family=? AND account=? AND f.deleting=0").bind(fid,viewer.user).first();
+  requireValue(membership,404,"This archive is unavailable.");
+  if(!rawID&&m==="GET") {
+    const offset=Number(url.searchParams.get("offset")||0);requireValue(Number.isSafeInteger(offset)&&offset>=0,400,"Invalid page.");
+    const result=await db.prepare("SELECT m.metadata,v.title,v.text FROM memories m LEFT JOIN versions v ON v.family=m.family AND v.memory=m.id AND v.fingerprint=m.fingerprint AND v.target='original' WHERE m.family=? ORDER BY json_extract(m.metadata,'$.created') DESC,m.id LIMIT 41 OFFSET ?").bind(fid,offset).all();
+    return answer({memories:result.results.slice(0,40).map(r=>{const meta=JSON.parse(r.metadata);return {...meta,title:meta.title||r.title,excerpt:(r.text||"").slice(0,800)};}),nextOffset:result.results.length>40?offset+40:null});
+  }
+  requireValue(rawID && uuid.test(rawID),404,"Recording is unavailable.");const id=rawID.toLowerCase();
+  const memory=await db.prepare("SELECT * FROM memories WHERE family=? AND id=?").bind(fid,id).first();
+  requireValue(memory,404,"Recording is unavailable.");
+  if(action==="audio" && (m==="GET"||m==="HEAD")) {
+    let start=0,end=memory.bytes-1,range=req.headers.get("Range");
+    if(range) {
+      const r=/^bytes=(\d*)-(\d*)$/.exec(range);
+      if(!r||(!r[1]&&!r[2])) return new Response(null,{status:416,headers:{...common,"Content-Range":"bytes */"+memory.bytes}});
+      if(r[1]) {start=Number(r[1]);if(r[2])end=Math.min(end,Number(r[2]));} else start=Math.max(0,memory.bytes-Number(r[2]));
+      if(start>end || start>=memory.bytes) return new Response(null,{status:416,headers:{...common,"Content-Range":"bytes */"+memory.bytes}});
+    }
+    const headers={...common,"Content-Type":"audio/mp4","Accept-Ranges":"bytes","Content-Length":String(end-start+1)};
+    if(range)headers["Content-Range"]="bytes "+start+"-"+end+"/"+memory.bytes;
+    if(m==="HEAD")return new Response(null,{status:range?206:200,headers});
+    const object=await env.BUCKET.get(memory.object_key,range?{range:{offset:start,length:end-start+1}}:undefined);
+    requireValue(object,404,"Audio unavailable.");return new Response(object.body,{status:range?206:200,headers});
+  }
+  if(action==="versions"&&m==="POST") {
+    const {target}=await body(req);await requestVersion(db,fid,id,memory.fingerprint,target);return answer({state:"requested"},202);
+  }
+  requireValue(!action&&m==="GET",404,"Unknown recording action.");
+  const versions=await db.prepare("SELECT target,state,text,language,title FROM versions WHERE family=? AND memory=? AND fingerprint=?").bind(fid,id,memory.fingerprint).all();
+  const meta=JSON.parse(memory.metadata);
+  return answer({...meta,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
+}
+export default {
+  async fetch(req,env) {
+    try {
+      const url=new URL(req.url),p=url.pathname;
+      if((req.method==="GET"||req.method==="HEAD") && Object.hasOwn(assets,p)) {
+        const [type,encoded]=assets[p];
+        return new Response(req.method==="HEAD"?null:Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),{headers:{...common,"Content-Type":type,"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","Cache-Control":p==="/"?"no-store":"public,max-age=300"}});
+      }
+      if(p.startsWith("/v1/"))return await deviceRoutes(req,env,url);
+      if(p.startsWith("/api/"))return await website(req,env,url);
+      return answer({error:"Page not found."},404);
+    } catch(e) {return answer({error:e instanceof Problem?e.message:"The archive is temporarily unavailable."},e instanceof Problem?e.status:503);}
+  }
+};
