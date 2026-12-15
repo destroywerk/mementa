@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import worker from "../dist/standalone/index.js";
 
 const db = new DatabaseSync(":memory:");
-for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions"]) {
+for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions", "0003_native_apple_challenges"]) {
   db.exec(await readFile("drizzle/" + file + ".sql", "utf8"));
 }
 class Statement {
@@ -128,6 +128,54 @@ for (const [overrides, extra] of [[{aud:"other"},{}],[{iss:"https://elsewhere.ex
 const oldFlow=await begin();db.exec("UPDATE apple_flows SET expires=0");assert.equal((await callback(oldFlow,grant(oldFlow))).status,400);
 const unknown=await begin();assert.equal((await callback(unknown,"unknown-code")).status,401);
 const stopped=await begin();assert.equal((await callback(stopped,"",stopped.cookie,{error:"user_cancelled_authorize"})).status,303);
+async function nativeChallenge(ip="192.0.2.1") {
+  return request("/auth/native/challenge", {method:"POST",headers:{"CF-Connecting-IP":ip}});
+}
+async function nativeIdentity(nonce, overrides={}) {
+  const now = Math.floor(Date.now()/1000);
+  const claims = {iss:issuer, aud:"app.mementa.recorder", iat:now, exp:now+300, sub:"alice", nonce, ...overrides};
+  const unsigned = pack({alg:"RS256", kid:jwk.kid}) + "." + pack(claims);
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5",signingKey.privateKey,utf8.encode(unsigned));
+  return unsigned + "." + Buffer.from(sig).toString("base64url");
+}
+async function nativeSession(challenge, identityToken) {
+  return request("/auth/native/session", {method:"POST", headers:{"Content-Type":"application/json","CF-Connecting-IP":"192.0.2.1"},
+    body:JSON.stringify({challenge,identityToken})});
+}
+const nativeFlow = await (await nativeChallenge()).json();
+assert.match(nativeFlow.challenge,/^[a-zA-Z0-9_-]{43}$/);
+assert.match(nativeFlow.nonce,/^[a-zA-Z0-9_-]{43}$/);
+assert.notEqual(nativeFlow.challenge,nativeFlow.nonce);
+const proof = await nativeIdentity(nativeFlow.nonce);
+const simultaneous = await Promise.all([nativeSession(nativeFlow.challenge,proof),nativeSession(nativeFlow.challenge,proof)]);
+assert.deepEqual(simultaneous.map(r=>r.status).sort(),[200,401]);
+const nativeSuccess = simultaneous.find(r=>r.ok);
+assert.match(nativeSuccess.headers.get("Cache-Control"),/no-store/);
+const {token:nativeToken} = await nativeSuccess.json();
+assert.match(nativeToken,/^[a-zA-Z0-9_-]{43}$/);
+const nativeCookie = "__Host-mementa-session="+nativeToken;
+assert.equal((await request(lib,viewer(nativeCookie))).status,200); // Same verified subject as the paired web listener.
+assert.equal((await nativeSession(nativeFlow.challenge,proof)).status,401);
+const expires = db.prepare("SELECT expires FROM apple_sessions WHERE token_hash=?").get(
+  Buffer.from(await crypto.subtle.digest("SHA-256",utf8.encode(nativeToken))).toString("hex")).expires;
+assert(Math.abs(expires - Math.floor(Date.now()/1000) - 7*86400) <= 1);
+for (const invalid of [{aud:env.APPLE_CLIENT_ID},{nonce:"unrelated"},{exp:1},{iss:"https://invalid.example"}]) {
+  const txn = await (await nativeChallenge()).json();
+  const denied = await nativeSession(txn.challenge,await nativeIdentity(txn.nonce,invalid));
+  assert.equal(denied.status,401);
+  assert.equal((await denied.json()).token,undefined);
+}
+const expired = await (await nativeChallenge()).json();
+db.exec("UPDATE apple_native_challenges SET expires=0");
+assert.equal((await nativeSession(expired.challenge,await nativeIdentity(expired.nonce))).status,401);
+assert.equal((await request("/auth/native/challenge")).status,405);
+for(let i=0;i<40;i++)assert.equal((await nativeChallenge("192.0.2.2")).status,200);
+assert.equal((await nativeChallenge("192.0.2.2")).status,429);
+const otherNative = await (await nativeChallenge()).json();
+const bobNative = await (await nativeSession(otherNative.challenge,await nativeIdentity(otherNative.nonce,{sub:"bob"}))).json();
+await checkPrivate("__Host-mementa-session="+bobNative.token,404);
+assert.equal((await request("/auth/logout",{method:"POST",headers:{Origin:origin,Cookie:nativeCookie}})).status,303);
+await checkPrivate(nativeCookie,401);
 const bob=await begin(),bobResult=await callback(bob,grant(bob,{sub:"bob"}));
 const bobCookie=pair(cookies(bobResult).find(v=>v.startsWith("__Host-mementa-session=")));
 await checkPrivate(bobCookie,404);
@@ -143,4 +191,4 @@ assert.equal((await request("/v1/storytellers/listeners/"+listener.id,{method:"D
 assert.deepEqual((await (await request("/api/session",viewer(returningCookie))).json()).families,[]);
 await checkPrivate(returningCookie,404);
 db.exec("UPDATE apple_sessions SET expires=0");assert.equal((await request("/api/session",viewer(returningCookie))).status,401);
-console.log("Passed standalone Apple flow, client assertion, callback binding, token verification, session expiry, logout, paired playback and translation, revoked access and provider isolation checks.");
+console.log("Passed standalone Apple flow, client assertion, callback binding, token verification, session expiry, logout, paired playback and translation, revoked access, one-time native sign-in, native audience, shared Apple memberships and provider isolation checks.");
