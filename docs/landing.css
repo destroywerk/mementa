@@ -18,8 +18,7 @@ a:focus-visible, summary:focus-visible, audio:focus-visible { outline: 3px solid
 .primary { background: #9e1209; color: white; margin-top: .75rem }
 .primary:hover { background: #781009 }
 .hero { display: grid; grid-template-columns: 1fr 1.05fr; align-items: center; gap: clamp(2rem, 5vw, 6rem); padding: clamp(2rem, 5vw, 5rem) 0 }
-.intro h1 { font: 500 clamp(3.6rem, 6.25vw, 6.35rem)/.98 Georgia, serif; letter-spacing: -.068em; margin: 0 }
-.intro em { color: #8d291b; font-weight: 400 }
+.intro h1 { font-size: clamp(3.6rem, 6.25vw, 6.35rem); line-height: .98; letter-spacing: -.055em; margin: 0 }
 .intro > p { max-width: 30rem; margin: 1.7rem 0 .9rem; font-size: clamp(1.13rem, 1.8vw, 1.4rem); color: #544139 }
 .sleeve { background: #f1cdbe url("./assets/prism.jpg") center/cover; border-radius: 1.7rem; padding: clamp(1.5rem, 5.5vw, 5rem); display: grid; align-items: center; min-height: clamp(25rem, 35vw, 33rem) }
 .recording { min-width: 0; padding: clamp(1.15rem, 2.6vw, 2.5rem); border-radius: 1.35rem; background: rgba(255, 252, 246, .95); border: 1px solid #fff8; box-shadow: 0 12px 35px #321c2529; scroll-margin: 1.5rem }
