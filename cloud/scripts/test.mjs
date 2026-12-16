@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
 import worker from '../dist/server/index.js';
-const db=new DatabaseSync(':memory:');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));
+const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));db.exec(await readFile('drizzle/0004_listener_recordings.sql','utf8'));
 class Stmt {
   constructor(sql,args=[]){this.sql=sql;this.args=args;}
   bind(...args){return new Stmt(this.sql,args);}
@@ -15,6 +15,7 @@ const objs=new Map();
 const env={DB:{prepare:s=>new Stmt(s),batch:async ss=>{db.exec('BEGIN');try{const rows=ss.map(s=>s.run());db.exec('COMMIT');return rows;}catch(e){db.exec('ROLLBACK');throw e;}}},BUCKET:{
   put:async(k,stream)=>{const bytes=new Uint8Array(await new Response(stream).arrayBuffer());objs.set(k,bytes);return {size:bytes.length};},
   get:async(k,opt)=>{const b=objs.get(k);return b?{body:opt?b.slice(opt.range.offset,opt.range.offset+opt.range.length):b}:null;},
+  list:async({prefix})=>({objects:[...objs.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key})),truncated:false}),
   delete:async k=>{for(const name of Array.isArray(k)?k:[k])objs.delete(name);}
 }};
 globalThis.FixedLengthStream=class extends TransformStream { constructor(){super();} };
@@ -48,6 +49,53 @@ await call(base+'/'+id+'/versions','POST',user('listener1'),{target:'pl'},202);
 const polled=await call('/v1/transcripts','POST',device(keyA),{recordings:{[id]:fp}});assert.equal(polled.recordings[id].pl.state,'requested');
 await call('/v1/memories/'+id+'/text','POST',device(keyA),{fingerprint:fp,target:'pl',language:'pl',text:'Opowieść o morzu.'});
 assert.equal((await call(base+'/'+id,'GET',user('listener2'))).versions.pl.text,'Opowieść o morzu.');
+const first=user("listener1"), second=user("listener2"), recording=base+"/"+id;
+assert.equal((await call(base,"GET",first)).memories[0].isNew,true);
+await call(recording+"/seen","POST",first);
+assert.equal((await call(base,"GET",first)).memories[0].isNew,false);
+assert.equal((await call(base,"GET",second)).memories[0].isNew,true);
+await call(recording+"/visibility","POST",user("unrelated"),{deleted:true},404);
+await call(recording+"/visibility","POST",first,{deleted:"false"},400);
+await call(recording+"/visibility","POST",{...first,Origin:"https://else.example"},{deleted:true},403);
+await call(recording+"/visibility","POST",first,{deleted:true});
+assert.equal((await call(base,"GET",first)).memories.length,0);
+assert.equal((await call(base+"?deleted=1","GET",first)).memories[0].id,id);
+assert.equal((await call(base+"?deleted=1","GET",second)).memories.length,0);
+assert.equal((await call(base,"GET",second)).memories[0].id,id);
+await call(recording+"/visibility","POST",first,{deleted:false});
+assert.equal((await call(base,"GET",first)).memories[0].isNew,false);
+
+const headers=(key, details)=>({...device(key),"Content-Length":String(bytes.length),"X-Mementa-Metadata":Buffer.from(JSON.stringify(details)).toString("base64")});
+const path="/v1/memories/"+id;
+await call(path,"PUT",headers(keyB,meta),bytes); // Both families can use the same UUID.
+await call(path,"DELETE",first,undefined,401);
+const deleteAudio=env.BUCKET.delete;
+env.BUCKET.delete=async()=>{throw Error("Simulated unavailable storage")};
+await call(path,"DELETE",device(keyA),undefined,503);
+await call(recording,"GET",second,undefined,404);
+env.BUCKET.delete=deleteAudio;
+await call(path,"DELETE",device(keyA));
+await call(path,"DELETE",device(keyA));
+assert.equal(objs.size,1);
+assert.equal((await call(base+"?deleted=1","GET",first)).memories.length,0);
+assert.equal(db.prepare("SELECT count(*) AS n FROM listener_recordings WHERE family=?").get(a.familyID).n,0);
+assert.equal(db.prepare("SELECT count(*) AS n FROM versions WHERE family=?").get(a.familyID).n,0);
+await call(path,"PUT",headers(keyA,meta),bytes,410);
+await call(path+"/text","POST",device(keyA),{fingerprint:fp,language:"en",text:"Late upload"},404);
+await call(path,"PUT",headers(keyB,meta),bytes);
+await call(path,"DELETE",device(keyB));
+
+const raced=crypto.randomUUID(),racedPath="/v1/memories/"+raced;
+let entered,allowFinish;
+const started=new Promise(resolve=>entered=resolve),resume=new Promise(resolve=>allowFinish=resolve);
+const put=env.BUCKET.put;
+env.BUCKET.put=async(...args)=>{const stored=await put(...args);entered();await resume;return stored;};
+const late=call(racedPath,"PUT",headers(keyA,{...meta,id:raced}),bytes,410);
+await started;
+await call(racedPath,"DELETE",device(keyA));
+allowFinish();await late;env.BUCKET.put=put;
+assert.equal(objs.size,0);
+await call(base+"/"+raced,"GET",second,undefined,404);
 const listeners=(await call('/v1/storytellers/listeners','GET',device(keyA))).listeners;
 await call('/v1/storytellers/listeners/'+listeners.find(x=>x.name.startsWith('listener1')).id,'DELETE',device(keyA));
 await call(base,'GET',user('listener1'),undefined,404);await call('/api/redeem','POST',user('listener1'),{code:'012345'},403);
@@ -56,4 +104,4 @@ db.prepare('UPDATE codes SET expires=0').run();await call('/api/redeem','POST',u
 for(let i=0;i<5;i++)await call('/api/redeem','POST',user('new'),{code:'123456'},403);
 await call('/api/redeem','POST',user('new'),{code:'123456'},429);
 await call('/v1/storytellers','DELETE',device(keyA));assert.equal(objs.size,0);await call(base,'GET',user('listener2'),undefined,404);
-console.log('Passed isolated Worker tests for family isolation, reusable codes, collisions, expiry, CSRF, revocation, rate limiting, range playback, original and translated text sync.');
+console.log('Passed isolated Worker tests for family isolation, reusable codes, collisions, expiry, CSRF, revocation, rate limiting, range playback, transcript sync, listener-specific seen/trash/restore, family-scoped deletion, storage retry and concurrent upload deletion.');
