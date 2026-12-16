@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import worker from "../dist/standalone/index.js";
 
 const db = new DatabaseSync(":memory:");
-for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions", "0003_native_apple_challenges", "0004_listener_recordings","0005_personal_tags"]) {
+for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions", "0003_native_apple_challenges", "0004_listener_recordings","0005_personal_tags","0007_listener_entitlements"]) {
   db.exec(await readFile("drizzle/" + file + ".sql", "utf8"));
 }
 class Statement {
@@ -31,26 +31,35 @@ const utf8 = new TextEncoder();
 const pack = val=>Buffer.from(JSON.stringify(val)).toString("base64url");
 const unpack = part=>JSON.parse(Buffer.from(part,"base64url").toString("utf8"));
 const grants = new Map();
+const revocations=[];
+let revokeOK=true;
 globalThis.fetch = async (url, init={}) => {
   if(url===issuer+"/auth/keys") return Response.json({keys:[jwk]});
+  if (url===issuer+"/auth/revoke") {
+    const sent=new URLSearchParams(init.body);
+    assert.equal(init.redirect,"manual");assert.equal(init.method,"POST");
+    assert.equal(sent.get("token_type_hint"),"refresh_token");assert.equal(sent.get("token"),"fixture-refresh");
+    const scope=sent.get("client_id");assert.equal(unpack(sent.get("client_secret").split(".")[1]).sub,scope);
+    revocations.push(scope);return new Response(null,{status:revokeOK?200:503});
+  }
   assert.equal(url, issuer+"/auth/token");
   assert.equal(init.redirect, "manual");
   assert.equal(init.headers["Content-Type"],"application/x-www-form-urlencoded");
   const submitted = new URLSearchParams(init.body);
   assert.equal(init.method,"POST"); assert.equal(init.redirect,"manual");
-  assert.equal(submitted.get("redirect_uri"),origin+"/auth/apple/callback");
-  assert.equal(submitted.get("client_id"),env.APPLE_CLIENT_ID);
+  const cid=submitted.get("client_id");assert([env.APPLE_CLIENT_ID,"app.mementa.recorder"].includes(cid));
+  assert.equal(submitted.get("redirect_uri"),cid===env.APPLE_CLIENT_ID?origin+"/auth/apple/callback":null);
   assert.equal(submitted.get("grant_type"),"authorization_code");
   const [head, claims, signature] = submitted.get("client_secret").split(".");
   assert.deepEqual(unpack(head),{alg:"ES256",kid:env.APPLE_KEY_ID,typ:"JWT"});
-  const c = unpack(claims);assert.equal(c.iss,env.APPLE_TEAM_ID);assert.equal(c.sub,env.APPLE_CLIENT_ID);assert.equal(c.aud,issuer);assert.equal(c.exp-c.iat,300);
+  const c = unpack(claims);assert.equal(c.iss,env.APPLE_TEAM_ID);assert.equal(c.sub,cid);assert.equal(c.aud,issuer);assert.equal(c.exp-c.iat,300);
   assert(await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},clientKey.publicKey,Buffer.from(signature,"base64url"),utf8.encode(head+"."+claims)));
   const grant=grants.get(submitted.get("code"));if(!grant)return Response.json({error:"invalid_grant"},{status:400});
   grants.delete(submitted.get("code"));
   const input=pack({alg:"RS256",kid:jwk.kid,...grant.header})+"."+pack(grant.claims);
   const bytes=Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",signingKey.privateKey,utf8.encode(input)));
   if(grant.invalidSignature)bytes[0]^=1;
-  return Response.json({id_token:input+"."+bytes.toString("base64url")});
+  return Response.json({id_token:input+"."+bytes.toString("base64url"),refresh_token:"fixture-refresh"});
 };
 const request=(path, options={}, config=env)=>worker.fetch(new Request(origin+path,options),config,{});
 const cookies=(r)=>r.headers.getSetCookie();
@@ -190,5 +199,54 @@ const listener=db.prepare("SELECT id FROM listeners WHERE family=?").get(id);
 assert.equal((await request("/v1/storytellers/listeners/"+listener.id,{method:"DELETE",headers:{Authorization:"Bearer "+deviceSecret}})).status,200);
 assert.deepEqual((await (await request("/api/session",viewer(returningCookie))).json()).families,[]);
 await checkPrivate(returningCookie,404);
+// Fresh native authorization must match both the signed-in listener and the issued nonce.
+const deleteHeaders={Cookie:returningCookie,Origin:origin,"X-Mementa-Action":"portal","Content-Type":"application/json"};
+const removeNative=(challenge,authorizationCode,confirm=true)=>request("/api/account",{method:"DELETE",headers:deleteHeaders,
+  body:JSON.stringify({confirm,challenge,authorizationCode})});
+let df=await (await nativeChallenge("192.0.2.6")).json();
+assert.equal((await removeNative(df.challenge,grant(df),false)).status,400);
+assert.equal((await removeNative(df.challenge,grant(df,{aud:"app.mementa.recorder",sub:"bob"}))).status,403);
+assert.equal(revocations.length,0);
+df=await (await nativeChallenge("192.0.2.6")).json();
+assert.equal((await removeNative(df.challenge,grant(df,{aud:"app.mementa.recorder",nonce:"wrong"}))).status,401);
+df=await (await nativeChallenge("192.0.2.6")).json();
+revokeOK=false;
+assert.equal((await removeNative(df.challenge,grant(df,{aud:"app.mementa.recorder"}))).status,503);
+assert.equal((await request("/api/session",viewer(returningCookie))).status,200);
+revokeOK=true;
+async function seed(account) {
+  db.prepare("INSERT INTO listeners VALUES (?,?,?,?)").run(crypto.randomUUID(),id,account,"fixture");
+  db.prepare("INSERT INTO pilot_access VALUES (?)").run(account);
+  db.prepare("INSERT OR IGNORE INTO listener_billing VALUES (?,?)").run(account,crypto.randomUUID());
+  db.prepare("INSERT INTO store_subscriptions VALUES (?,'Production',?,1,1)").run("000"+account,account);
+}
+await seed("apple:alice");await seed("apple:bob");
+df=await (await nativeChallenge("192.0.2.6")).json();
+const fresh=grant(df,{aud:"app.mementa.recorder"});
+assert.equal((await removeNative(df.challenge,fresh)).status,200);
+assert.equal(revocations.at(-1),"app.mementa.recorder");
+assert.equal((await removeNative(df.challenge,fresh)).status,401);
+for(const table of ["listeners","listener_billing","store_subscriptions","pilot_access","apple_sessions"]) {
+  assert.equal(db.prepare("SELECT count(*) n FROM "+table+" WHERE account='apple:alice'").get().n,0);
+  assert(db.prepare("SELECT count(*) n FROM "+table+" WHERE account='apple:bob'").get().n>0);
+}
+assert.equal((await request(memoryURL,viewer(bobCookie))).status,200);
+async function deleteWeb(originHeader,confirm="yes") {
+  return request("/auth/apple/delete",{method:"POST",headers:{Cookie:bobCookie,Origin:originHeader},body:new URLSearchParams({confirm})});
+}
+assert.equal((await deleteWeb("https://other.test")).status,403);assert.equal((await deleteWeb(origin,"no")).status,400);
+async function browserDeletion() {
+  const start=await deleteWeb(origin);assert.equal(start.status,303);
+  const params=new URL(start.headers.get("Location")).searchParams;
+  return {state:params.get("state"),nonce:params.get("nonce"),cookie:pair(cookies(start)[0])};
+}
+let webFlow=await browserDeletion();
+assert.equal((await callback(webFlow,grant(webFlow,{sub:"carol"}))).status,403);
+assert.equal((await request("/api/session",viewer(bobCookie))).status,200);
+webFlow=await browserDeletion();
+const removed=await callback(webFlow,grant(webFlow,{sub:"bob"}));assert.equal(removed.headers.get("Location"),"/?account=deleted");
+assert.equal(revocations.at(-1),env.APPLE_CLIENT_ID);
+assert.equal((await request("/api/session",viewer(bobCookie))).status,401);
+assert.equal(db.prepare("SELECT count(*) n FROM memories").get().n,1);
 db.exec("UPDATE apple_sessions SET expires=0");assert.equal((await request("/api/session",viewer(returningCookie))).status,401);
 console.log("Passed standalone Apple flow, client assertion, callback binding, token verification, session expiry, logout, paired playback and translation, revoked access, one-time native sign-in, native audience, shared Apple memberships and provider isolation checks.");

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
 import worker from '../dist/server/index.js';
-const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));db.exec(await readFile('drizzle/0004_listener_recordings.sql','utf8'));db.exec(await readFile('drizzle/0005_personal_tags.sql','utf8'));
+const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0002_apple_sessions.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));db.exec(await readFile('drizzle/0004_listener_recordings.sql','utf8'));db.exec(await readFile('drizzle/0005_personal_tags.sql','utf8'));db.exec(await readFile('drizzle/0007_listener_entitlements.sql','utf8'));
 class Stmt {
   constructor(sql,args=[]){this.sql=sql;this.args=args;}
   bind(...args){return new Stmt(this.sql,args);}
@@ -30,7 +30,8 @@ assert.equal((await request('/')).status,200);await call('/api/session','GET',{}
 assert.deepEqual((await call('/api/session','GET',user('first-time'))).families,[]);
 const a=await call('/v1/storytellers','POST',device(keyA),{familyName:'First family'});const b=await call('/v1/storytellers','POST',device(keyB),{familyName:'Second family'});assert.notEqual(a.familyID,b.familyID);
 assert.equal((await call('/v1/storytellers','POST',device(keyA),{})).familyID,a.familyID);
-await call('/v1/storytellers/code','POST',device(keyA),{code:'012345'});
+const issued=await call('/v1/storytellers/code','POST',device(keyA),{code:'012345'});
+assert(Math.abs(Date.parse(issued.expiresAt)-Date.now()-30*60*1000)<2000);
 await call('/v1/storytellers/code','POST',device(keyB),{code:'012345'},409);
 for(const u of ['listener1','listener2'])assert.equal((await call('/api/redeem','POST',user(u),{code:'012345'})).familyID,a.familyID);
 assert.deepEqual((await call('/api/session','GET',user('listener1'))).families,[{id:a.familyID,name:'First family'}]);
