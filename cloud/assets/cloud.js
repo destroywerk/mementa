@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const labels={en:"English",pl:"Polish",fr:"French",de:"German",es:"Spanish"};
-const model={family:null,records:[],memory:null,target:"original",next:null,generation:0,translation:0,timer:0};
+const model={deleted:false,family:null,records:[],memory:null,target:"original",next:null,generation:0,translation:0,timer:0};
 const create=(tag,text,css)=>{const node=document.createElement(tag);node.textContent=text;if(css)node.className=css;return node;};
 async function api(path,method="GET",data) {
   const r=await fetch(path,{method,credentials:"same-origin",headers:method==="GET"?{}:{"Content-Type":"application/json","X-Mementa-Action":"portal"},body:data?JSON.stringify(data):undefined});
@@ -35,27 +35,44 @@ function join() {
 $("connect").onclick=join;
 $("redeem").onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;$("entry-error").textContent="";try{const r=await api("/api/redeem","POST",{code:$("code").value});$("code").value="";await init(r.familyID);}catch(e){$("entry-error").textContent=e.message;}finally{btn.disabled=false;}};
 const root=()=>"/api/families/"+model.family+"/memories";
-async function openFamily() {
-  ++model.generation;++model.translation;clearTimeout(model.timer);stopAudio();model.family=$("family").value;model.records=[];model.memory=null;
+function clearReader() {
+  ++model.generation;++model.translation;clearTimeout(model.timer);stopAudio();model.memory=null;
+  $("text").textContent="";$("reader").hidden=true;$("empty").hidden=false;
+}
+async function openFamily(deleted=false) {
+  clearReader();model.deleted=deleted;
+  $("inbox").setAttribute("aria-pressed",String(!deleted));
+  $("trash").setAttribute("aria-pressed",String(deleted));
+  $("empty").querySelector("h2").textContent=deleted?"No deleted recordings":"No recordings yet";
+  $("empty").querySelector("p").textContent=deleted?"Recordings you move here can be restored.":"Recordings shared from the storyteller’s iPhone will appear here.";
+  $("visibility").textContent=deleted?"Restore recording":"Move to deleted";
+  model.family=$("family").value;model.records=[];
   $("search").value="";$("text").textContent="";$("reader").hidden=true;$("empty").hidden=false;$("entry").hidden=true;$("collection").hidden=false;$("error").textContent="";draw();
   await load(0);
 }
 async function load(offset) {
-  const generation=model.generation;const result=await api(root()+"?offset="+offset);if(model.generation!==generation)return;
+  const generation=model.generation;const result=await api(root()+"?offset="+offset+(model.deleted?"&deleted=1":""));if(model.generation!==generation)return;
   model.records=offset?model.records.concat(result.memories):result.memories;model.next=result.nextOffset;$("more").hidden=model.next===null;draw();
-  const selection=model.records.find(m=>m.id===model.memory?.id)||model.records[0];if(selection)await read(selection.id);
+  const selection=model.records.find(m=>m.id===model.memory?.id)||model.records[0];if(selection)await read(selection.id);else clearReader();
 }
 function day(raw){return new Intl.DateTimeFormat(undefined,{year:"numeric",month:"long",day:"numeric"}).format(new Date(raw));}
 function title(m){return m.title||"Memory · "+day(m.created);}
 function draw() {
   const needle=$("search").value.trim().toLocaleLowerCase();const shown=model.records.filter(m=>[title(m),...m.tags,m.excerpt].join(" ").toLocaleLowerCase().includes(needle));
   $("count").textContent=shown.length+(shown.length===1?" recording":" recordings");$("records").replaceChildren();
-  for(const m of shown){const b=create("button","","record");b.setAttribute("aria-current",String(model.memory?.id===m.id));b.append(create("span","","cover crop-"+(parseInt(m.id.slice(-1),16)%4)),create("strong",title(m)),create("span",day(m.created),"meta"));b.onclick=()=>read(m.id,true).catch(report);$("records").append(b);}
+  for(const m of shown){const b=create("button","","record");b.setAttribute("aria-current",String(model.memory?.id===m.id));b.append(create("span","","cover crop-"+(parseInt(m.id.slice(-1),16)%4)),create("strong",title(m)),create("span",(m.isNew?"New · ":"")+day(m.created),"meta"));b.onclick=()=>read(m.id,true).catch(report);$("records").append(b);}
   if(needle&&!shown.length)$("records").append(create("p","No matching memories.","status"));
 }
 async function read(id,focus=false) {
   const serial=++model.generation;clearTimeout(model.timer);
-  const m=await api(root()+"/"+id);if(serial!==model.generation)return;
+  let m;
+  try {m=await api(root()+"/"+id);} catch(e) {
+    if(serial!==model.generation)return;
+    if(e.status===404){clearReader();model.records=model.records.filter(r=>r.id!==id);draw();}
+    throw e;
+  }
+  if(serial!==model.generation)return;
+  if(m.deleted!==undefined && m.deleted!==model.deleted){await load(0);return;}
   const changed=m.id!==model.memory?.id;if(changed){model.target="original";++model.translation;}
   model.memory=m;draw();$("empty").hidden=true;$("reader").hidden=false;$("title").textContent=title(m);$("date").textContent=day(m.created);
   $("tags").replaceChildren(...m.tags.map(t=>create("span",t,"tag")));
@@ -63,9 +80,33 @@ async function read(id,focus=false) {
   const original=m.versions.original;const choices=[new Option("Original","original")];
   if(original?.state==="ready")for(const [key,label] of Object.entries(labels))if(key!==original.language?.split(/[-_]/)[0])choices.push(new Option(label,key));
   $("language").replaceChildren(...choices);$("language").disabled=choices.length===1;$("language").value=model.target;renderText();
-  if(focus){$("title").focus({preventScroll:true});if(matchMedia("(max-width:720px)").matches)$("reader").scrollIntoView({block:"start"});}
+  if(focus){await markSeen();if(serial!==model.generation)return;$("title").focus({preventScroll:true});if(matchMedia("(max-width:720px)").matches)$("reader").scrollIntoView({block:"start"});}
   if(m.versions[model.target]?.state!=="ready")model.timer=setTimeout(()=>read(id).catch(report),12000);
 }
+async function markSeen() {
+  const memory=model.memory;
+  if(!memory?.isNew)return;
+  await api(root()+"/"+memory.id+"/seen","POST");
+  if(memory!==model.memory)return;
+  memory.isNew=false;
+  const row=model.records.find(r=>r.id===memory.id);if(row)row.isNew=false;
+  draw();
+}
+$("player").addEventListener("play",()=>markSeen().catch(report));
+$("inbox").onclick=()=>openFamily(false).catch(report);
+$("trash").onclick=()=>openFamily(true).catch(report);
+$("visibility").onclick=async()=>{
+  const button=$("visibility"),family=model.family,deleted=model.deleted,memory=model.memory;
+  if(!memory)return;
+  button.disabled=true;
+  try {
+    await api(root()+"/"+memory.id+"/visibility","POST",{deleted:!deleted});
+    if(model.family===family && model.deleted===deleted)await openFamily(deleted);
+  }catch(e){report(e);}finally{button.disabled=false;}
+};
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden && !$("collection").hidden)load(0).catch(report);
+});
 function renderText(){
   const v=model.memory?.versions[model.target];$("text").textContent=v?.state==="ready"?v.text:"";$("print").hidden=v?.state!=="ready";
   $("status").textContent=v?.state==="ready"?"":model.target==="original"?"Waiting for the storyteller’s iPhone to sync the transcript.":"Waiting for the storyteller’s iPhone to sync this translation.";
