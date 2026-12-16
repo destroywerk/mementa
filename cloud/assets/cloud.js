@@ -11,7 +11,9 @@ const report=e=>{$("error").textContent=e.message;};
 async function init(familyID) {
   try {
     const session=await api("/api/session");$("nav").hidden=false;$("signin").hidden=true;
-    const families = session.families;
+    const families = session.families.map(family => ({
+      ...family, name: family.name === "Family archive" ? "Family space" : family.name
+    }));
     const counts = new Map();
     const seen = new Map();
     for (const family of families) counts.set(family.name, (counts.get(family.name) || 0) + 1);
