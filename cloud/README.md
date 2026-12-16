@@ -41,6 +41,22 @@ Apple returns an authorization code to the callback by form POST. The Worker req
 
 The iPhone posts to `/auth/native/challenge`, receives `{challenge, nonce}`, and passes the nonce unchanged to Apple's authorization request. It posts `{challenge, identityToken}` to `/auth/native/session` with JSON content type. The standalone Worker consumes the challenge once within ten minutes. It verifies Apple's signature, issuer, expiry, nonce and the fixed app audience `app.mementa.recorder` before returning `{token}`. The phone sends this opaque seven-day token as `Cookie: __Host-mementa-session=<token>` to the archive over HTTPS. Website and native listeners share family memberships when Apple groups the Services ID with the app's primary App ID. Both clients can revoke their current session through `POST /auth/logout` with the archive's Origin header.
 
+## New-memory push notifications on iPhone
+
+After iOS authorizes notifications and supplies a device token, the signed-in app sends `PUT /api/push/devices/{installationID}`. Use a persistent installation UUID, the current Apple session cookie, the archive Origin, `X-Mementa-Action: portal`, and a JSON body with `token` (the complete hexadecimal APNs token) and `environment` (`sandbox` for development, `production` for TestFlight and the App Store). A successful registration returns `200 {}`. Re-register on token or session changes. To opt out, send `DELETE` to the same path with the same session and action headers. This works while provider credentials are missing. A missing provider configuration returns 503 on registration.
+
+The first successful insert of a recording atomically queues one alert per opted-in installation belonging to a currently paired listener. The database does not enqueue historical recordings, metadata edits or upload retries. The Worker can send immediately after upload. A once-per-minute Cron Trigger drains the remaining queue and retries transient failures with backoff for up to 24 hours. Removing a registration, membership, session or recording clears the associated jobs. The sender rechecks eligibility and skips recordings the listener has already seen or moved to Deleted recordings.
+
+Alerts contain opaque family and memory IDs, `type: "new-memory"`, and the generic localization key `A new memory is ready to listen to.`. Register this sentence in the app’s default Localizable strings, with the English value identical. The app must recheck its authenticated membership when opening an alert. Apple controls delivery after accepting a request. An alert already handed to Apple may still arrive after revocation. Its provider expiry is bounded by the server session’s expiry and the queue’s 24-hour lifetime. Retries reuse a collapse ID. An interrupted acknowledgement can cause a repeat alert.
+
+For the account-owned Worker, configure these bindings using Wrangler secrets or the Cloudflare dashboard.
+
+- `APNS_TEAM_ID` identifies the Apple Developer team.
+- `APNS_KEY_ID` and `APNS_PRIVATE_KEY` identify the **production** APNs signing key and its full PKCS#8 PEM file.
+- `APNS_SANDBOX_KEY_ID` and `APNS_SANDBOX_PRIVATE_KEY` identify the separate **sandbox** APNs signing key and PEM file.
+
+Authorize each environment’s key for the `app.mementa.recorder` topic. Keep private keys outside the repository. The native build needs the Push Notifications capability and an appropriate `aps-environment` entitlement. Before rollout, apply D1 migration `0006_memory_push.sql`, deploy the standalone Worker and its minute cron, and verify a physical development device and a TestFlight device separately. APNs HTTPS submissions require HTTP/2. [Apple provider keys](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns) · [Sending alerts to APNs](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns) · [Worker Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+
 ## Sites deployment
 
 The default `node scripts/build.mjs` command targets the Sites gateway. It uses the gateway’s authenticated ChatGPT identity and its sign-in and sign-out routes. Use this artifact only behind Sites, which authenticates calls and controls its identity headers. Account-owned Wrangler deployments target `dist/standalone/index.js`, which authenticates browser sessions directly. Each build compiles its provider separately.
