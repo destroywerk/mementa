@@ -1,5 +1,8 @@
 "use strict";
 const $=id=>document.getElementById(id);
+let sessionActive=false;
+const demoLanding=location.pathname==="/demo";
+const demoIntent="mementa-join-demo";
 const labels={en:"English",pl:"Polish",fr:"French",de:"German",es:"Spanish"};
 const model={deleted:false,family:null,records:[],memory:null,target:"original",next:null,generation:0,translation:0,timer:0,searchTimer:0};
 const create=(tag,text,css)=>{const node=document.createElement(tag);node.textContent=text;if(css)node.className=css;return node;};
@@ -10,7 +13,14 @@ async function api(path,method="GET",data) {
 const report=e=>{$("error").textContent=e.message;};
 async function init(familyID) {
   try {
-    const session=await api("/api/session");$("nav").hidden=false;$("signin").hidden=true;
+    const session=await api("/api/session");
+    sessionActive=true;
+    if(sessionStorage.getItem(demoIntent)==="yes") {
+      sessionStorage.removeItem(demoIntent);
+      const demo=await api("/api/demo","POST",{});
+      return init(demo.familyID);
+    }
+    model.families=session.families;$("nav").hidden=false;$("signin").hidden=true;
     const families = session.families.map(family => ({
       ...family, name: family.name === "Family archive" ? "Family space" : family.name
     }));
@@ -24,10 +34,14 @@ async function init(familyID) {
     });
     $("family").replaceChildren(...options);
     $("archive-switcher").hidden = families.length < 2;
-    if(session.families.length){$("family").value=familyID||session.families[0].id;await openFamily();}
+    if(demoLanding && !familyID){
+      $("entry").hidden=false;$("collection").hidden=true;$("redeem").hidden=true;
+      $("entry").querySelector("h1").textContent="Try the demo space";
+      $("intro").textContent="Listen to a sample recording and read it in your language.";
+    } else if(session.families.length){$("family").value=familyID||session.families[0].id;await openFamily();}
     else join();
   } catch(e) {
-    if(e.status===401){$("signin").hidden=false;$("redeem").hidden=true;$("intro").textContent="Sign in, then enter the six digits from your storyteller’s iPhone.";}else report(e);
+    if(e.status===401 && new URLSearchParams(location.search).get("account")==="deleted"){$("intro").textContent="Your listener account was deleted.";$("signin").hidden=false;}else if(e.status===401){$("signin").hidden=false;$("redeem").hidden=true;$("intro").textContent=demoLanding?"Sign in to explore the demo space.":"Sign in to join a family space or explore the demo.";}else report(e);
   }
 }
 function stopAudio(){const audio=$("player");audio.pause();audio.removeAttribute("src");audio.load();}
@@ -35,11 +49,22 @@ function join() {
   model.generation++;model.translation++;clearTimeout(model.timer);stopAudio();$("collection").hidden=true;$("entry").hidden=false;$("signin").hidden=true;$("redeem").hidden=false;$("intro").textContent="Ask the storyteller for the six digits shown in Mementa on their iPhone.";$("code").focus();
 }
 $("connect").onclick=join;
+if(demoLanding)$("signin").onclick=()=>sessionStorage.setItem(demoIntent,"yes");
+$("demo-button").onclick=async()=>{
+  if(!sessionActive) {
+    sessionStorage.setItem(demoIntent,"yes");
+    location.assign($("signin").href);
+    return;
+  }
+  const btn=$("demo-button");btn.disabled=true;$("entry-error").textContent="";
+  try {const demo=await api("/api/demo","POST",{});await init(demo.familyID);}
+  catch(e){$("entry-error").textContent=e.message;}finally{btn.disabled=false;}
+};
 $("redeem").onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;$("entry-error").textContent="";try{const r=await api("/api/redeem","POST",{code:$("code").value});$("code").value="";await init(r.familyID);}catch(e){$("entry-error").textContent=e.message;}finally{btn.disabled=false;}};
 const root=()=>"/api/families/"+model.family+"/memories";
 function clearReader() {
   ++model.generation;++model.translation;clearTimeout(model.timer);clearTimeout(model.searchTimer);stopAudio();model.memory=null;
-  $("text").textContent="";$("reader").hidden=true;$("empty").hidden=false;
+  $("text").textContent="";$("download").removeAttribute("href");$("reader").hidden=true;$("locked").hidden=true;$("empty").hidden=false;
 }
 async function openFamily(deleted=false) {
   clearReader();model.deleted=deleted;
@@ -49,6 +74,7 @@ async function openFamily(deleted=false) {
   $("empty").querySelector("p").textContent=deleted?"Recordings you move here can be restored.":"Recordings shared from the storyteller’s iPhone will appear here.";
   $("visibility").textContent=deleted?"Restore recording":"Move to deleted";
   model.family=$("family").value;model.records=[];
+  $("demo-note").hidden=!model.families?.find(f=>f.id===model.family)?.isDemo;
   $("search").value="";$("text").textContent="";$("reader").hidden=true;$("empty").hidden=false;$("entry").hidden=true;$("collection").hidden=false;$("error").textContent="";draw();
   await load(0);
 }
@@ -62,21 +88,34 @@ function title(m){return m.title||"Memory · "+day(m.created);}
 function draw() {
   const needle=$("search").value.trim();const shown=model.records;
   $("count").textContent=shown.length+(shown.length===1?" recording":" recordings");$("records").replaceChildren();
-  for(const m of shown){const b=create("button","","record");b.setAttribute("aria-current",String(model.memory?.id===m.id));b.append(create("span","","cover crop-"+(parseInt(m.id.slice(-1),16)%4)),create("strong",title(m)),create("span",(m.isNew?"New · ":"")+day(m.created),"meta"));b.onclick=()=>read(m.id,true).catch(report);$("records").append(b);}
+  for(const m of shown){const b=create("button","","record");b.setAttribute("aria-current",String(model.memory?.id===m.id));b.append(create("span","","cover crop-"+(parseInt(m.id.slice(-1),16)%4)),create("strong",title(m)),create("span",(m.isLocked?"Subscription · ":m.isNew?"New · ":"")+day(m.created),"meta"));b.onclick=()=>read(m.id,true).catch(report);$("records").append(b);}
   if(needle&&!shown.length)$("records").append(create("p","No matching memories.","status"));
 }
 async function read(id,focus=false) {
   const serial=++model.generation;clearTimeout(model.timer);
+  const row=model.records.find(r=>r.id===id);
+  function showLock(){
+    clearReader();model.memory=row||{id};model.memory.isLocked=true;
+    if(row)row.excerpt="";
+    $("locked-tools").append($("personal-tools"),$("visibility"));
+    drawPersonalTags(row?.personalTags||[]);$("tag-error").textContent="";$("personal-tag-input").value="";
+    $("empty").hidden=true;$("locked").hidden=false;$("locked-title").textContent=row?title(row):"Earlier recording";draw();
+    if(focus)$("locked-title").focus();
+  }
+  if(row?.isLocked){showLock();return;}
   let m;
   try {m=await api(root()+"/"+id);} catch(e) {
     if(serial!==model.generation)return;
+    if(e.status===402){showLock();return;}
     if(e.status===404){clearReader();model.records=model.records.filter(r=>r.id!==id);draw();}
     throw e;
   }
   if(serial!==model.generation)return;
   if(m.deleted!==undefined && m.deleted!==model.deleted){await load(0);return;}
-  const changed=m.id!==model.memory?.id;if(changed){model.target="original";++model.translation;$("tag-error").textContent="";$("personal-tag-input").value="";}
+  const changed=m.id!==model.memory?.id || model.memory?.isLocked;$("locked").hidden=true;if(changed){model.target="original";++model.translation;$("tag-error").textContent="";$("personal-tag-input").value="";}
   model.memory=m;draw();$("empty").hidden=true;$("reader").hidden=false;$("title").textContent=title(m);$("date").textContent=day(m.created);
+  $("reader").querySelector(".transcript-head").before($("personal-tools"));
+  $("reader").querySelector(".audio-actions").append($("visibility"));
   drawPersonalTags(m.personalTags||[]);
   $("tags").replaceChildren(...m.tags.map(t=>create("span",t,"tag")));
   if(changed){$("player").src=root()+"/"+id+"/audio";$("download").href=$("player").src;$("download").download=title(m)+".m4a";}
@@ -164,4 +203,24 @@ $("family").onchange=()=>openFamily().catch(report);$("refresh").onclick=()=>loa
 };
 for(const mode of ["list","grid"])$(mode+"-view").onclick=()=>{$("records").classList.toggle("grid",mode==="grid");for(const m of ["list","grid"])$(m+"-view").setAttribute("aria-pressed",String(m===mode));};
 $("print").onclick=()=>window.print();
+async function accountDialog() {
+  const dlg=$("account-dialog");
+  if(!dlg.open)dlg.showModal();
+  $("account-plan").textContent="Checking your plan…";$("account-error").textContent="";
+  try {
+    const access=await api("/api/entitlement"+(model.family?"?familyID="+encodeURIComponent(model.family):""));
+    $("account-plan").textContent=access.source==="pilot"?"Your private pilot account includes access to all paired recordings.":
+      access.scope==="demo"?"Your sandbox subscription unlocks the fictional demo recordings.":access.source==="subscription"?"Your listener subscription includes every recording in your paired family spaces.":
+      "Free plan · Listen to the latest recording in each family space.";
+    $("buy-help").hidden=access.hasFullAccess;
+  } catch(e){$("account-plan").textContent="";$("account-error").textContent=e.message;}
+}
+$("account-button").onclick=accountDialog;$("unlock").onclick=accountDialog;
+$("account-close").onclick=()=>$("account-dialog").close();
+$("delete-form").onsubmit=async e=>{
+  if(new URL(e.target.action).pathname!=="/api/account")return;
+  e.preventDefault();
+  try{await api("/api/account","DELETE",{confirm:true});location.assign("/?account=deleted");}
+  catch(err){$("account-error").textContent=err.message;}
+};
 init();

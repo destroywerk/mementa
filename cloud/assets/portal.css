@@ -160,3 +160,18 @@ dialog input[readonly] { margin-bottom:.6rem }
 #personal-tag-form button { flex-shrink:0 }
 #tag-error:empty { display:none }
 @media print { .personal-tags { display:none } }
+.delete-account { margin-top:1.5rem; border-top:1px solid var(--edge); padding-top:1rem }
+.delete-account summary { cursor:pointer; font-weight:600; min-height:44px }
+.delete-account input { width:1.25rem; height:1.25rem; vertical-align:middle; accent-color:var(--accent) }
+.delete-account button { color:var(--error) }
+.mast nav { flex-wrap:wrap }
+
+#locked-tools { margin-top:1rem; text-align:start }
+#locked-tools .personal-tags { margin-bottom:.85rem }
+
+.demo-offer { margin-top:1.45rem; padding-top:1.15rem; border-top:1px solid var(--edge) }
+.demo-offer p,.demo-note { color:var(--muted); font-size:.95rem; margin:.5rem 0 1rem }
+.site-footer { width:min(91%,1420px); margin:auto; padding:1rem 0 2rem; display:flex; flex-wrap:wrap; gap:1.2rem; border-top:1px solid var(--edge) }
+.legal { max-width:48rem; margin:auto; padding:2rem 1.1rem; font-size:1.08rem }
+.legal main { width:auto; padding:1.5rem 0 }.legal p { margin:1rem 0 }.legal h2 { margin-top:2rem }
+@media print { .site-footer,.demo-note {display:none} }
