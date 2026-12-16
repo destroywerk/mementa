@@ -59,11 +59,11 @@ class LocalModels:
     def transcribe(self, audio):
         config = self.root / "speech.json"
         if not config.exists():
-            raise ModelUnavailable("The archive owner needs to install the speech model.")
+            raise ModelUnavailable("The space owner needs to install the speech model.")
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:
-            raise ModelUnavailable("The archive owner needs to install the speech software.") from exc
+            raise ModelUnavailable("The space owner needs to install the speech software.") from exc
         if self.whisper is None:
             name = json.loads(config.read_text())["model"]
             self.whisper = WhisperModel(str(self.root / "whisper" / name), device="cpu",
@@ -80,14 +80,14 @@ class LocalModels:
             import ctranslate2
             from argostranslate.package import get_installed_packages
         except ImportError as exc:
-            raise ModelUnavailable("The archive owner needs to install the translation software.") from exc
+            raise ModelUnavailable("The space owner needs to install the translation software.") from exc
         source = transcript["language"]
         if source == target:
             return transcript
         packages = {(p.from_code, p.to_code): p for p in get_installed_packages() if p.type == "translate"}
         route = [(source, target)] if (source, target) in packages else [(source, "en"), ("en", target)]
         if any(pair not in packages for pair in route):
-            raise ModelUnavailable("The archive owner needs a translation model for " + source + " → " + target + ".")
+            raise ModelUnavailable("The space owner needs a translation model for " + source + " → " + target + ".")
         segments = [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in transcript["segments"]]
         # Whisper's time-aligned segments are already short. Decode those units with
         # the Argos package's own tokenizer, keeping their original audio timestamps.

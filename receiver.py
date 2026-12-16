@@ -94,9 +94,9 @@ class Handler(BaseHTTPRequestHandler):
             member = db.execute("SELECT m.email, m.role FROM members m JOIN sessions s ON m.email=s.email WHERE s.hash=? AND s.expires>?",
                                 (session_key, time.time())).fetchone()
         if not member:
-            raise Problem(401, "Sign in to your family archive.")
+            raise Problem(401, "Sign in to your family space.")
         if admin and member["role"] != "admin":
-            raise Problem(403, "Only the archive owner can do this.")
+            raise Problem(403, "Only the space owner can do this.")
         return dict(member), session_key
 
     def cookie(self, value, age):
@@ -167,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
     def memory(self, db, mid, full=False):
         path = self.folder / mid / "memory.json"
         if not path.is_file():
-            raise Problem(404, "This recording is no longer in the archive.")
+            raise Problem(404, "This recording is no longer in the space.")
         meta = json.loads(path.read_text(encoding="utf8"))
         meta["id"] = mid
         meta["versions"] = self.versions(db, mid, full)
@@ -266,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             size = int(self.headers.get("Content-Length", "0"))
             if not 1 <= size <= 1024**3:
-                raise Problem(413, "This recording exceeds the archive upload limit.")
+                raise Problem(413, "This recording exceeds the space upload limit.")
         except (TypeError, ValueError, KeyError, AttributeError):
             raise Problem(400, "Invalid recording metadata.")
         fingerprint = hashlib.sha256()
@@ -334,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.is_https:
             allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
             if self.headers.get("Host") not in allowed:
-                raise Problem(403, "Open the local archive on this Mac.")
+                raise Problem(403, "Open the local space on this Mac.")
         path = urlsplit(self.path).path
         method = self.command
         if getattr(self.server, "device_only", False) and not path.startswith("/v1/"):
@@ -365,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             raise Problem(404, "Page not found.")
         if method != "GET" and self.headers.get("X-Mementa-Action") != "portal":
-            raise Problem(403, "Open the family archive to perform this action.")
+            raise Problem(403, "Open the family space to perform this action.")
         if path == "/api/setup" and not self.server.is_https:
             with database(self.folder) as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -374,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply({"available": empty})
                     return
                 if method != "POST" or not empty:
-                    raise Problem(403, "This archive already has an owner.")
+                    raise Problem(403, "This space already has an owner.")
                 body = self.read_json()
                 email = validate_member(body.get("email"), body.get("password"))
                 db.execute("INSERT INTO members VALUES (?,?,'admin')", (email, password_hash(body["password"])))
@@ -412,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
             mid, sub = str(uuid.UUID(match[1])), match[2]
             with database(self.folder) as db:
                 if not db.execute("SELECT 1 FROM audio WHERE id=?", (mid,)).fetchone():
-                    raise Problem(404, "This recording is no longer in the archive.")
+                    raise Problem(404, "This recording is no longer in the space.")
             if method == "GET" and sub == "audio":
                 self.play(mid)
             elif method == "GET" and not sub:
@@ -435,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self.reply({"error": str(exc) if str(exc).startswith(("Enter ", "Use ")) else "Invalid request."}, 400)
         except (OSError, sqlite3.Error):
-            self.reply({"error": "Archive storage is unavailable. Try again."}, 503)
+            self.reply({"error": "Space storage is unavailable. Try again."}, 503)
 
     do_GET = do_POST = do_PUT = do_DELETE = dispatch
 
@@ -445,7 +445,7 @@ def main():
     parser.add_argument("--folder", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("code", help="Issue a one-use pairing code valid for ten minutes")
-    owner = actions.add_parser("owner", help="Create the archive owner or reset their password")
+    owner = actions.add_parser("owner", help="Create the space owner or reset their password")
     owner.add_argument("--email", required=True)
     models = actions.add_parser("models", help="Install local speech and translation models")
     models.add_argument("--model", choices=("tiny", "base", "small", "medium", "large-v3"), default="small")
@@ -468,7 +468,7 @@ def main():
         return
     if args.action == "models":
         prepare(args.folder, args.model, args.languages)
-        print("Models installed. Restart the archive to process waiting recordings.")
+        print("Models installed. Restart the space to process waiting recordings.")
         return
     if args.action == "owner":
         password = getpass.getpass("Owner password (12 or more characters): ")
@@ -509,7 +509,7 @@ def main():
             threading.Thread(target=phone.serve_forever, daemon=True).start()
             stack.callback(phone.shutdown)
         server.worker.start()
-        print(f"Family archive ready on {'https' if server.is_https else 'http'}://{args.bind}:{server.server_port}", flush=True)
+        print(f"Family space ready on {'https' if server.is_https else 'http'}://{args.bind}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         finally:

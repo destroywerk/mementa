@@ -10,7 +10,7 @@ services:
     command:
       - serve
       - --family
-      - ${MEMENTA_FAMILY:-Family archive}
+      - ${MEMENTA_FAMILY:-Family space}
       - --bind
       - 0.0.0.0
       - --port
