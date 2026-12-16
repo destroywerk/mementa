@@ -21,7 +21,7 @@ async function api(path, method="GET", payload) {
   const result = await response.json();
   if (!response.ok) {
     if (response.status === 401 && state.user) showLogin();
-    throw new Error(result.error || "The archive could not complete that request.");
+    throw new Error(result.error || "The space could not complete that request.");
   }
   return result;
 }
@@ -32,16 +32,16 @@ function showLogin() {
   $("collection").hidden = true; $("nav").hidden = true; $("auth").hidden = false;
   if ($("dialog").open) $("dialog").close();
   if (invite || firstOwner) {
-    $("auth-title").textContent = firstOwner ? "Set up your family archive" : "Join your family archive";
-    $("auth-description").textContent = firstOwner ? "Create the owner account for this archive on your Mac. Use a password of at least 12 characters." : "Choose an email address and a password of at least 12 characters to accept your invitation.";
+    $("auth-title").textContent = firstOwner ? "Set up your family space" : "Join your family space";
+    $("auth-description").textContent = firstOwner ? "Create the owner account for this space on your Mac. Use a password of at least 12 characters." : "Choose an email address and a password of at least 12 characters to accept your invitation.";
     $("password").autocomplete = "new-password"; $("password").minLength = 12;
-    $("auth-button").textContent = firstOwner ? "Create archive" : "Join archive";
+    $("auth-button").textContent = firstOwner ? "Create space" : "Join space";
   }
 }
 async function openArchive() {
   const {member, family} = await api("session");
   state.user = member;
-  $("family-name").textContent = family;
+  $("family-name").textContent = family === "Family archive" ? "Family space" : family;
   $("auth").hidden = true; $("nav").hidden = false; $("collection").hidden = false;
   for (const node of document.querySelectorAll(".admin")) node.hidden = member.role !== "admin";
   await refresh();
@@ -220,7 +220,7 @@ function drawTranscript() {
     $("process").textContent = version ? "Retry processing" : "Translate into " + languages[state.target];
     $("process").hidden = false;
   } else if (version.state !== "ready") {
-    status.textContent = version.state === "running" ? "Processing on the archive server…" : "Queued for processing.";
+    status.textContent = version.state === "running" ? "Processing the recording…" : "Queued for processing.";
   } else {
     const hasWords = version.segments?.some(s => s.words?.length);
     status.textContent = version.segments?.length ? (hasWords ? "Select a word to hear it in the recording." : "Select a timestamp to listen to that passage.") : "No speech was detected.";
@@ -262,7 +262,7 @@ $("pair").onclick = async () => {
   try {
     const result = await api("pairing","POST");
     const content = modal("Pair an iPhone");
-    content.append(el("p","In Mementa, open Settings, choose Connect family archive and enter these six digits."),
+    content.append(el("p","In Mementa, open Settings, choose Connect family space and enter these six digits."),
       el("strong",result.code,"code"), el("p","This code works once and expires in 10 minutes."));
     if (location.protocol === "http:") {
       content.append(el("p","Keep your iPhone and this Mac on the same Wi-Fi while pairing.","status"));
@@ -285,8 +285,8 @@ $("invite").onclick = async () => {
 };
 $("delete").onclick = () => {
   const id=state.current, content=modal("Delete this recording?");
-  const confirm=el("button","Delete from archive","solid");
-  content.append(el("p", "“"+titleOf(state.memory)+"” and its transcripts will be permanently removed from this family archive. The recording stays on the iPhone."),confirm);
+  const confirm=el("button","Delete from space","solid");
+  content.append(el("p", "“"+titleOf(state.memory)+"” and its transcripts will be permanently removed from this family space. The recording stays on the iPhone."),confirm);
   confirm.onclick = async () => {
     confirm.disabled=true;
     try { await api("memories/"+id,"DELETE"); $("dialog").close(); await refresh(); }
