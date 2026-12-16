@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
 import worker from '../dist/server/index.js';
-const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));db.exec(await readFile('drizzle/0004_listener_recordings.sql','utf8'));
+const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));db.exec(await readFile('drizzle/0004_listener_recordings.sql','utf8'));db.exec(await readFile('drizzle/0005_personal_tags.sql','utf8'));
 class Stmt {
   constructor(sql,args=[]){this.sql=sql;this.args=args;}
   bind(...args){return new Stmt(this.sql,args);}
@@ -12,7 +12,7 @@ class Stmt {
   run(){return {meta:db.prepare(this.sql).run(...this.args)};}
 }
 const objs=new Map();
-const env={DB:{prepare:s=>new Stmt(s),batch:async ss=>{db.exec('BEGIN');try{const rows=ss.map(s=>s.run());db.exec('COMMIT');return rows;}catch(e){db.exec('ROLLBACK');throw e;}}},BUCKET:{
+const env={DB:{prepare:s=>new Stmt(s),batch:async ss=>{db.exec('BEGIN');try{const rows=ss.map(s=>/^SELECT/i.test(s.sql.trim())?s.all():s.run());db.exec('COMMIT');return rows;}catch(e){db.exec('ROLLBACK');throw e;}}},BUCKET:{
   put:async(k,stream)=>{const bytes=new Uint8Array(await new Response(stream).arrayBuffer());objs.set(k,bytes);return {size:bytes.length};},
   get:async(k,opt)=>{const b=objs.get(k);return b?{body:opt?b.slice(opt.range.offset,opt.range.offset+opt.range.length):b}:null;},
   list:async({prefix})=>({objects:[...objs.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key})),truncated:false}),
@@ -50,6 +50,30 @@ const polled=await call('/v1/transcripts','POST',device(keyA),{recordings:{[id]:
 await call('/v1/memories/'+id+'/text','POST',device(keyA),{fingerprint:fp,target:'pl',language:'pl',text:'Opowieść o morzu.'});
 assert.equal((await call(base+'/'+id,'GET',user('listener2'))).versions.pl.text,'Opowieść o morzu.');
 const first=user("listener1"), second=user("listener2"), recording=base+"/"+id;
+const tagURL=recording+"/tags";
+const change=(who,tag,action="add",status=200)=>call(tagURL,"POST",who,{tag,action},status);
+assert.deepEqual((await call(base,"GET",first)).memories[0].personalTags,[]);
+assert.deepEqual((await change(first,"  Café  ")).personalTags,["Café"]);
+assert.deepEqual((await change(first,"CAFE\u0301")).personalTags,["Café"]);
+const literal="<i>My own tag</i>";
+await Promise.all([change(first,literal),change(first,"Other private tag")]);
+assert.deepEqual((await call(recording,"GET",first)).personalTags,["Café",literal,"Other private tag"]);
+assert.deepEqual((await call(recording,"GET",second)).personalTags,[]);
+assert.deepEqual((await call(recording,"GET",first)).tags,["Family"]);
+assert.equal((await call(base+"?q="+encodeURIComponent("OWN TAG"),"GET",first)).memories.length,1);
+assert.equal((await call(base+"?q="+encodeURIComponent("OWN TAG"),"GET",second)).memories.length,0);
+assert.equal((await call(base+"?q="+encodeURIComponent("CAFÉ"),"GET",first)).memories.length,1);
+await change(second,"Separate tag");
+assert.deepEqual((await change(first,"café","remove")).personalTags,[literal,"Other private tag"]);
+assert.deepEqual((await change(first,"Café","remove")).personalTags,[literal,"Other private tag"]);
+await change(first,"  ","add",400);await change(first,"é".repeat(61),"add",400);
+await change(first,"unexpected","wrong",400);await change(user("unrelated"),"foreign","add",404);
+await change({...first,Origin:"https://else.example"},"foreign","add",403);
+const results=await Promise.all(Array.from({length:32},(_,i)=>request(tagURL,"POST",first,{tag:"Limit "+i,action:"add"})));
+assert.equal(results.filter(r=>r.status===200).length,30);assert.equal(results.filter(r=>r.status===409).length,2);
+assert.equal((await change(first,literal)).personalTags.length,32);
+assert.deepEqual((await call(recording,"GET",second)).personalTags,["Separate tag"]);
+assert.deepEqual(JSON.parse(db.prepare("SELECT metadata FROM memories WHERE family=? AND id=?").get(a.familyID,id).metadata).tags,["Family"]);
 assert.equal((await call(base,"GET",first)).memories[0].isNew,true);
 await call(recording+"/seen","POST",first);
 assert.equal((await call(base,"GET",first)).memories[0].isNew,false);
@@ -62,7 +86,9 @@ assert.equal((await call(base,"GET",first)).memories.length,0);
 assert.equal((await call(base+"?deleted=1","GET",first)).memories[0].id,id);
 assert.equal((await call(base+"?deleted=1","GET",second)).memories.length,0);
 assert.equal((await call(base,"GET",second)).memories[0].id,id);
+assert.equal((await call(base+"?deleted=1&q="+encodeURIComponent(literal),"GET",first)).memories[0].personalTags.length,32);
 await call(recording+"/visibility","POST",first,{deleted:false});
+assert.equal((await call(base,"GET",first)).memories[0].personalTags.length,32);
 assert.equal((await call(base,"GET",first)).memories[0].isNew,false);
 
 const headers=(key, details)=>({...device(key),"Content-Length":String(bytes.length),"X-Mementa-Metadata":Buffer.from(JSON.stringify(details)).toString("base64")});
@@ -77,6 +103,7 @@ env.BUCKET.delete=deleteAudio;
 await call(path,"DELETE",device(keyA));
 await call(path,"DELETE",device(keyA));
 assert.equal(objs.size,1);
+assert.equal(db.prepare("SELECT COUNT(*) AS n FROM personal_tags WHERE family=?").get(a.familyID).n,0);
 assert.equal((await call(base+"?deleted=1","GET",first)).memories.length,0);
 assert.equal(db.prepare("SELECT count(*) AS n FROM listener_recordings WHERE family=?").get(a.familyID).n,0);
 assert.equal(db.prepare("SELECT count(*) AS n FROM versions WHERE family=?").get(a.familyID).n,0);
@@ -96,12 +123,17 @@ await call(racedPath,"DELETE",device(keyA));
 allowFinish();await late;env.BUCKET.put=put;
 assert.equal(objs.size,0);
 await call(base+"/"+raced,"GET",second,undefined,404);
+const additional=crypto.randomUUID();
+await call("/v1/memories/"+additional,"PUT",headers(keyA,{...meta,id:additional}),bytes);
+await call(base+"/"+additional+"/tags","POST",first,{tag:"Revoked tag",action:"add"});
+await call(base+"/"+additional+"/tags","POST",second,{tag:"Retained tag",action:"add"});
 const listeners=(await call('/v1/storytellers/listeners','GET',device(keyA))).listeners;
 await call('/v1/storytellers/listeners/'+listeners.find(x=>x.name.startsWith('listener1')).id,'DELETE',device(keyA));
+assert.deepEqual(db.prepare("SELECT tag FROM personal_tags WHERE memory=?").all(additional).map(r=>r.tag),["Retained tag"]);
 await call(base,'GET',user('listener1'),undefined,404);await call('/api/redeem','POST',user('listener1'),{code:'012345'},403);
 await call(base,'GET',user('listener2'));await call('/v1/storytellers/code','POST',device(keyA),{code:'778899'});
 db.prepare('UPDATE codes SET expires=0').run();await call('/api/redeem','POST',user('new'),{code:'778899'},403);
 for(let i=0;i<5;i++)await call('/api/redeem','POST',user('new'),{code:'123456'},403);
 await call('/api/redeem','POST',user('new'),{code:'123456'},429);
 await call('/v1/storytellers','DELETE',device(keyA));assert.equal(objs.size,0);await call(base,'GET',user('listener2'),undefined,404);
-console.log('Passed isolated Worker tests for family isolation, reusable codes, collisions, expiry, CSRF, revocation, rate limiting, range playback, transcript sync, listener-specific seen/trash/restore, family-scoped deletion, storage retry and concurrent upload deletion.');
+console.log('Passed isolated Worker tests for family isolation, reusable codes, collisions, expiry, CSRF, revocation, rate limiting, range playback, transcript sync, listener-specific seen/trash/restore, family-scoped deletion, storage retry and concurrent upload deletion, private tags, full-archive tag search, atomic caps and membership cascades.');

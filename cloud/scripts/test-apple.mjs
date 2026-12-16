@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import worker from "../dist/standalone/index.js";
 
 const db = new DatabaseSync(":memory:");
-for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions", "0003_native_apple_challenges", "0004_listener_recordings"]) {
+for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions", "0003_native_apple_challenges", "0004_listener_recordings","0005_personal_tags"]) {
   db.exec(await readFile("drizzle/" + file + ".sql", "utf8"));
 }
 class Statement {
@@ -21,7 +21,7 @@ const signingKey = await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5", mo
 const jwk = {...await crypto.subtle.exportKey("jwk", signingKey.publicKey), kid:"test-key", alg:"RS256", use:"sig"};
 const env = {
   DB:{prepare:sql=>new Statement(sql), batch:async statements=>{
-    db.exec("BEGIN"); try { const out = statements.map(s=>s.run()); db.exec("COMMIT"); return out; }
+    db.exec("BEGIN"); try { const out = statements.map(s=>/^SELECT/i.test(s.sql.trim())?s.all():s.run()); db.exec("COMMIT"); return out; }
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }},
   PUBLIC_ORIGIN:origin, APPLE_CLIENT_ID:"test.mementa.web", APPLE_TEAM_ID:"TESTTEAMID", APPLE_KEY_ID:"TESTKEY001",
