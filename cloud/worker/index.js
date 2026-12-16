@@ -69,7 +69,7 @@ async function deviceRoutes(req,env,url,ctx) {
     if(!row) {
       await limit(db,"register",ip,8,86400);
       const name=typeof input.familyName==="string" && input.familyName.trim()?input.familyName.trim().slice(0,90):"My family";
-      await db.prepare("INSERT OR IGNORE INTO families(id,device_hash,name) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM families)<100").bind(crypto.randomUUID(),secret,name).run();
+      await db.prepare("INSERT OR IGNORE INTO families(id,device_hash,name) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM families WHERE id<>?)<100").bind(crypto.randomUUID(),secret,name,demoFamilyID).run();
       row=await db.prepare("SELECT id,name,deleting FROM families WHERE device_hash=?").bind(secret).first();
       requireValue(row,429,"The family pilot is full.");
     }
@@ -86,7 +86,7 @@ async function deviceRoutes(req,env,url,ctx) {
   if(m==="POST" && p==="/v1/storytellers/code") {
     const {code}=await body(req);requireValue(typeof code==="string"&&/^\d{6}$/.test(code),400,"Choose six digits.");
     await limit(db,"issue",fid,30,600);
-    const expiry=now()+600;
+    const expiry=now()+30*60;
     try {
       await db.batch([db.prepare("DELETE FROM codes WHERE expires<=? OR family=?").bind(now(),fid),db.prepare("INSERT INTO codes VALUES (?,?,?)").bind(await hash(code),fid,expiry)]);
     } catch (e) {if(/UNIQUE/i.test(e.message))throw new Problem(409,"Generate another code.");throw e;}
@@ -212,23 +212,36 @@ async function website(req,env,url) {
   const db=env.DB,p=url.pathname,m=req.method;
   const viewer=await identity(req,env);
   if(m!=="GET"&&m!=="HEAD")memberAction(req);
+  if(p.startsWith("/api/entitlement") || p==="/api/account")return billingRoutes(req,env,url,viewer);
+  if(p==="/api/demo" && m==="POST") {
+    await db.prepare("INSERT OR IGNORE INTO listeners(id,family,account,name) SELECT ?,id,?,? FROM families WHERE id=? AND deleting=0")
+      .bind(crypto.randomUUID(),viewer.user,viewer.name,demoFamilyID).run();
+    const demo=await db.prepare("SELECT f.id AS familyID,f.name AS familyName FROM families f JOIN listeners l ON l.family=f.id WHERE f.id=? AND l.account=? AND f.deleting=0")
+      .bind(demoFamilyID,viewer.user).first();
+    requireValue(demo,503,"The demo space is temporarily unavailable.");
+    return answer({...demo,isDemo:true});
+  }
   if(p==="/api/session" && m==="GET") {
     const rows=await db.prepare("SELECT f.id,f.name FROM listeners l JOIN families f ON f.id=l.family WHERE l.account=? AND f.deleting=0 ORDER BY f.name,f.id").bind(viewer.user).all();
-    return answer({name:viewer.name,families:rows.results});
+    return answer({name:viewer.name,families:rows.results.map(f=>f.id===demoFamilyID?{...f,isDemo:true}:f)});
   }
   if(p==="/api/redeem" && m==="POST") {
     await limit(db,"redeem-account",viewer.user,6,600);await limit(db,"redeem-ip",callerIP(req),24,600);
     const {code}=await body(req);requireValue(typeof code==="string"&&/^\d{6}$/.test(code),400,"Enter the six-digit code from the storyteller’s iPhone.");
     const codeHash=await hash(code),stamp=now();
     await db.prepare("INSERT OR IGNORE INTO listeners(id,family,account,name) SELECT ?,family,?,? FROM codes WHERE code_hash=? AND expires>?").bind(crypto.randomUUID(),viewer.user,viewer.name,codeHash,stamp).run();
-    const found=await db.prepare("SELECT c.family FROM codes c JOIN listeners l ON l.family=c.family AND l.account=? WHERE c.code_hash=? AND c.expires>?").bind(viewer.user,codeHash,stamp).first();
+    const found=await db.prepare("SELECT c.family FROM codes c JOIN listeners l ON l.family=c.family AND l.account=? JOIN families f ON f.id=c.family WHERE c.code_hash=? AND c.expires>?").bind(viewer.user,codeHash,stamp).first();
     requireValue(found,403,"This code is incorrect or expired. Ask the storyteller for a new one.");return answer({familyID:found.family});
   }
   const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions|visibility|seen|tags))?)?$/.exec(p);
   requireValue(match&&uuid.test(match[1]),404,"Unknown space.");const [,fid,rawID,action]=match;
   const membership=await db.prepare("SELECT l.id FROM listeners l JOIN families f ON f.id=l.family WHERE family=? AND account=? AND f.deleting=0").bind(fid,viewer.user).first();
   requireValue(membership,404,"This space is unavailable.");
+  // Rank across the whole space before applying a listener's trash, search or pagination.
+  const latest = "(SELECT newest.id FROM memories newest WHERE newest.family=m.family ORDER BY julianday(json_extract(newest.metadata,'$.created')) DESC,newest.id LIMIT 1)";
   if(!rawID&&m==="GET") {
+    const access=await entitlement(env,viewer.user,undefined,fid);
+    const unlock=access.hasFullAccess?"1":"m.id="+latest;
     const offset=Number(url.searchParams.get("offset")||0);requireValue(Number.isSafeInteger(offset)&&offset>=0,400,"Invalid page.");
     const deleted = url.searchParams.get("deleted") || "0";
     requireValue(deleted==="0" || deleted==="1",400,"Invalid recording filter.");
@@ -238,18 +251,18 @@ async function website(req,env,url) {
     const search = query ? ` AND (
       instr(lower(COALESCE(json_extract(m.metadata,'$.title'),v.title,'')),?)>0
       OR EXISTS(SELECT 1 FROM json_each(m.metadata,'$.tags') WHERE instr(lower(value),?)>0)
-      OR instr(lower(substr(COALESCE(v.text,''),1,800)),?)>0
+      OR ((${unlock}) AND instr(lower(substr(COALESCE(v.text,''),1,800)),?)>0)
       OR EXISTS(SELECT 1 FROM personal_tags WHERE listener=? AND family=m.family AND memory=m.id AND instr(tag_key,?)>0))` : "";
     const searchArgs = query ? [sharedSearch,sharedSearch,sharedSearch,membership.id,personalTagKey(query)] : [];
-    const result=await db.prepare(`SELECT m.metadata,v.title,v.text,s.seen,${personalTagsColumn} FROM memories m
+    const result=await db.prepare(`SELECT m.metadata,v.title,CASE WHEN ${unlock} THEN substr(v.text,1,800) END AS text,(${unlock}) AS unlocked,s.seen,${personalTagsColumn} FROM memories m
       LEFT JOIN versions v ON v.family=m.family AND v.memory=m.id AND v.fingerprint=m.fingerprint AND v.target='original'
       LEFT JOIN listener_recordings s ON s.listener=? AND s.family=m.family AND s.memory=m.id
-      WHERE m.family=? AND COALESCE(s.deleted,0)=?${search} ORDER BY json_extract(m.metadata,'$.created') DESC,m.id LIMIT 41 OFFSET ?`)
+      WHERE m.family=? AND COALESCE(s.deleted,0)=?${search} ORDER BY julianday(json_extract(m.metadata,'$.created')) DESC,m.id LIMIT 41 OFFSET ?`)
       .bind(membership.id,membership.id,fid,Number(deleted),...searchArgs,offset).all();
-    return answer({memories:result.results.slice(0,40).map(r=>{const meta=JSON.parse(r.metadata);return {...meta,personalTags:JSON.parse(r.personal_tags),isNew:!r.seen,title:meta.title||r.title,excerpt:(r.text||"").slice(0,800)};}),nextOffset:result.results.length>40?offset+40:null});
+    return answer({memories:result.results.slice(0,40).map(r=>{const meta=JSON.parse(r.metadata);return {...meta,isLocked:!r.unlocked,personalTags:JSON.parse(r.personal_tags),isNew:!r.seen,title:meta.title||r.title,excerpt:(r.text||"").slice(0,800)};}),nextOffset:result.results.length>40?offset+40:null});
   }
   requireValue(rawID && uuid.test(rawID),404,"Recording is unavailable.");const id=rawID.toLowerCase();
-  const memory=await db.prepare("SELECT m.*,s.seen,s.deleted FROM memories m LEFT JOIN listener_recordings s ON s.listener=? AND s.family=m.family AND s.memory=m.id WHERE m.family=? AND m.id=?").bind(membership.id,fid,id).first();
+  const memory=await db.prepare("SELECT m.*,m.id="+latest+" AS newest,s.seen,s.deleted FROM memories m LEFT JOIN listener_recordings s ON s.listener=? AND s.family=m.family AND s.memory=m.id WHERE m.family=? AND m.id=?").bind(membership.id,fid,id).first();
   requireValue(memory,404,"Recording is unavailable.");
   if(m==="POST" && action==="tags")return changePersonalTag(req,db,membership.id,fid,id);
   if (m==="POST" && (action==="visibility" || action==="seen")) {
@@ -264,6 +277,8 @@ async function website(req,env,url) {
     requireValue(result.meta.changes===1,404,"Recording is unavailable.");
     return answer();
   }
+  if(!memory.newest && !(await entitlement(env,viewer.user,undefined,fid)).hasFullAccess)
+    return answer({code:"subscription_required",error:"A Mementa listener subscription unlocks earlier recordings."},402);
   if(action==="audio" && (m==="GET"||m==="HEAD")) {
     let start=0,end=memory.bytes-1,range=req.headers.get("Range");
     if(range) {
@@ -275,6 +290,12 @@ async function website(req,env,url) {
     const headers={...common,"Content-Type":"audio/mp4","Accept-Ranges":"bytes","Content-Length":String(end-start+1)};
     if(range)headers["Content-Range"]="bytes "+start+"-"+end+"/"+memory.bytes;
     if(m==="HEAD")return new Response(null,{status:range?206:200,headers});
+    if(fid===demoFamilyID) {
+      const encoded=demoAudio[memory.object_key];
+      requireValue(encoded,404,"Demo audio unavailable.");
+      const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+      return new Response(bytes.slice(start,end+1),{status:range?206:200,headers});
+    }
     const object=await env.BUCKET.get(memory.object_key,range?{range:{offset:start,length:end-start+1}}:undefined);
     requireValue(object,404,"Audio unavailable.");return new Response(object.body,{status:range?206:200,headers});
   }
@@ -287,7 +308,7 @@ async function website(req,env,url) {
     db.prepare("SELECT tag FROM personal_tags WHERE listener=? AND family=? AND memory=? ORDER BY position").bind(membership.id,fid,id).all()
   ]);
   const meta=JSON.parse(memory.metadata);
-  return answer({...meta,personalTags:tags.results.map(row=>row.tag),isNew:!memory.seen,deleted:!!memory.deleted,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
+  return answer({...meta,isLocked:false,personalTags:tags.results.map(row=>row.tag),isNew:!memory.seen,deleted:!!memory.deleted,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
 }
 export default {
   async scheduled(_controller,env) { await drainMemoryPush(env); },
@@ -296,7 +317,7 @@ export default {
       const url=new URL(req.url),p=url.pathname;
       if((req.method==="GET"||req.method==="HEAD") && Object.hasOwn(assets,p)) {
         const [type,encoded]=assets[p];
-        return new Response(req.method==="HEAD"?null:Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),{headers:{...common,"Content-Type":type,"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","Cache-Control":p==="/"?"no-store":"public,max-age=300"}});
+        return new Response(req.method==="HEAD"?null:Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),{headers:{...common,"Content-Type":type,"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; form-action 'self' https://appleid.apple.com; base-uri 'none'; frame-ancestors 'none'","Cache-Control":p==="/"?"no-store":"public,max-age=300"}});
       }
       if(p.startsWith("/auth/"))return await authRoutes(req,env,url);
       if(p.startsWith("/v1/"))return await deviceRoutes(req,env,url,ctx);

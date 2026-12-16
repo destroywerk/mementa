@@ -53,25 +53,29 @@ function appleReturnURL(env, requestURL) {
   return env.PUBLIC_ORIGIN + "/auth/apple/callback";
 }
 
-async function startApple(req, env, returnURL) {
+async function startApple(req, env, returnURL, deleteAccountID=null) {
   await limit(env.DB, "apple-start", callerIP(req), 40, 600);
   const state = randomToken(), browser = randomToken(), nonce = randomToken();
   const stamp = now();
+  const flowValues=[await hash(state),await hash(browser),nonce,stamp+flowAge];
+  const insert=deleteAccountID ? env.DB.prepare("INSERT INTO apple_delete_flows VALUES (?,?,?,?,?)").bind(...flowValues,deleteAccountID)
+    : env.DB.prepare("INSERT INTO apple_flows VALUES (?,?,?,?)").bind(...flowValues);
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM apple_delete_flows WHERE expires<=?").bind(stamp),
     env.DB.prepare("DELETE FROM apple_flows WHERE expires<=?").bind(stamp),
     env.DB.prepare("DELETE FROM apple_sessions WHERE expires<=?").bind(stamp),
-    env.DB.prepare("INSERT INTO apple_flows VALUES (?,?,?,?)").bind(await hash(state), await hash(browser), nonce, stamp + flowAge)
+    insert
   ]);
   const params = new URLSearchParams({client_id:env.APPLE_CLIENT_ID, redirect_uri:returnURL, response_type:"code",
     response_mode:"form_post", scope:"email", state, nonce});
   return redirectTo(appleIssuer + "/auth/authorize?" + params, [cookie(flowCookie, browser, flowAge)]);
 }
 
-async function clientSecret(env) {
+async function clientSecret(env,clientID=env.APPLE_CLIENT_ID) {
   const encode = obj => base64url(utf8.encode(JSON.stringify(obj)));
   const stamp = now();
   const signingInput = encode({alg:"ES256", kid:env.APPLE_KEY_ID, typ:"JWT"}) + "." +
-    encode({iss:env.APPLE_TEAM_ID, sub:env.APPLE_CLIENT_ID, aud:appleIssuer, iat:stamp, exp:stamp + 300});
+    encode({iss:env.APPLE_TEAM_ID, sub:clientID, aud:appleIssuer, iat:stamp, exp:stamp + 300});
   const pem = env.APPLE_PRIVATE_KEY.trim().replace(/\\n/g, "\n");
   const match = /^-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END PRIVATE KEY-----$/.exec(pem);
   requireValue(match, 503, "Apple sign-in needs configuration.");
@@ -142,8 +146,9 @@ async function finishApple(req, env, returnURL, diagnostic) {
   const browser = readCookie(req, flowCookie), state = fields.get("state");
   requireValue(browser && fields.getAll("state").length === 1 && /^[a-zA-Z0-9_-]{43}$/.test(state), 400, "Start Apple sign-in again.");
   diagnostic.step = "transaction";
-  const flow = await env.DB.prepare("DELETE FROM apple_flows WHERE state_hash=? AND browser_hash=? AND expires>? RETURNING nonce")
-    .bind(await hash(state), await hash(browser), now()).first();
+  const transaction=[await hash(state),await hash(browser),now()];
+  const flow = await env.DB.prepare("DELETE FROM apple_flows WHERE state_hash=? AND browser_hash=? AND expires>? RETURNING nonce").bind(...transaction).first()
+    || await env.DB.prepare("DELETE FROM apple_delete_flows WHERE state_hash=? AND browser_hash=? AND expires>? RETURNING nonce,delete_account").bind(...transaction).first();
   requireValue(flow, 400, "Start Apple sign-in again.");
   const cookies = [cookie(flowCookie, "", 0)];
   if (fields.get("error") === "user_cancelled_authorize" || fields.get("error") === "access_denied") return redirectTo("/", cookies);
@@ -167,10 +172,46 @@ async function finishApple(req, env, returnURL, diagnostic) {
   const tokens = await response.json();
   diagnostic.step = "identity";
   const claims = await appleClaims(tokens.id_token, env.APPLE_CLIENT_ID, flow.nonce);
+  if(flow.delete_account) {
+    requireValue(flow.delete_account==="apple:"+claims.sub,403,"Sign in to the account you want to delete.");
+    diagnostic.step="revoke";
+    await revokeAuthorization(env,env.APPLE_CLIENT_ID,tokens);
+    await eraseListener(env.DB,flow.delete_account);
+    return redirectTo("/?account=deleted",[...cookies,cookie(sessionCookie,"",0)]);
+  }
   diagnostic.step = "session";
   const session = await issueAppleSession(req, env, claims);
   cookies.push(cookie(sessionCookie, session, sessionAge));
   return redirectTo("/", cookies);
+}
+
+async function revokeAuthorization(env,clientID,tokens) {
+  const token=tokens.refresh_token || tokens.access_token;
+  requireValue(typeof token==="string" && token,503,"Apple did not return an authorization to revoke.");
+  const response=await fetch(appleIssuer+"/auth/revoke",{method:"POST",redirect:"manual",
+    headers:{"Content-Type":"application/x-www-form-urlencoded"},
+    body:new URLSearchParams({client_id:clientID,client_secret:await clientSecret(env,clientID),token,
+      token_type_hint:tokens.refresh_token?"refresh_token":"access_token"}).toString()});
+  requireValue(response.ok,503,"Apple could not revoke access. Please try again.");
+}
+
+async function deleteAccount(req,env,viewer) {
+  appleReturnURL(env,new URL(req.url));
+  await limit(env.DB,"account-delete",viewer.user,10,600);
+  const {confirm,challenge,authorizationCode}=await body(req);
+  requireValue(confirm===true && typeof challenge==="string" && /^[a-zA-Z0-9_-]{43}$/.test(challenge) &&
+    typeof authorizationCode==="string" && authorizationCode.length>0 && authorizationCode.length<=4096,400,"Confirm deletion and sign in to Apple again.");
+  const flow=await env.DB.prepare("DELETE FROM apple_native_challenges WHERE challenge_hash=? AND expires>? RETURNING nonce")
+    .bind(await hash(challenge),now()).first();
+  requireValue(flow,401,"Start Apple authorization again.");
+  const r=await fetch(appleIssuer+"/auth/token",{method:"POST",redirect:"manual",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+    body:new URLSearchParams({grant_type:"authorization_code",client_id:nativeAudience,client_secret:await clientSecret(env,nativeAudience),code:authorizationCode}).toString()});
+  requireValue(r.ok,r.status>=500?503:401,"Apple could not verify this authorization.");
+  const tokens=await r.json(), claims=await appleClaims(tokens.id_token,nativeAudience,flow.nonce);
+  requireValue(viewer.user==="apple:"+claims.sub,403,"Sign in to the account you want to delete.");
+  await revokeAuthorization(env,nativeAudience,tokens);
+  await eraseListener(env.DB,viewer.user);
+  return answer({deleted:true});
 }
 
 async function issueAppleSession(req, env, claims) {
@@ -220,6 +261,12 @@ async function authRoutes(req, env, url) {
     return redirectTo("/", [cookie(sessionCookie, "", 0), cookie(flowCookie, "", 0)]);
   }
   const returnURL = appleReturnURL(env, url);
+  if (url.pathname === "/auth/apple/delete" && req.method==="POST") {
+    requireValue(req.headers.get("Origin")===url.origin,403,"Delete your account from the family website.");
+    const viewer=await identity(req,env), fields=await callbackFields(req);
+    requireValue(fields.get("confirm")==="yes",400,"Confirm account deletion.");
+    return startApple(req,env,returnURL,viewer.user);
+  }
   if (url.pathname === "/auth/apple" && req.method === "GET") return startApple(req, env, returnURL);
   if (url.pathname === "/auth/apple/callback" && req.method === "POST") {
     const diagnostic = {step:"callback"};

@@ -10,3 +10,9 @@ function authRoutes() { return answer({error:"Page not found."},404); }
 function pushConfigured() { return false; }
 function pushRegistration() { return answer({error:"Page not found."},404); }
 async function drainMemoryPush() {}
+
+async function deleteAccount(req,env,viewer) {
+  requireValue((await body(req)).confirm===true,400,"Confirm account deletion.");
+  await eraseListener(env.DB,viewer.user);
+  return answer({deleted:true});
+}
