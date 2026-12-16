@@ -10,6 +10,12 @@ Listeners can move a recording to Deleted recordings and restore it later. This 
 
 Listener requests use the existing session and action headers. The normal `GET /api/families/{family}/memories` lists active recordings and includes `isNew`. Set `deleted=1` to list that listener’s deleted recordings. Post `{"deleted":true}` or `{"deleted":false}` to the recording’s `/visibility` endpoint and post to `/seen` to mark it seen. The storyteller’s bearer-authenticated `DELETE /v1/memories/{id}` can be safely retried. An upload to that deleted ID returns HTTP 410.
 
+### Personal tags
+
+A listener can add up to 32 personal tags per recording. Tags are trimmed, allow up to 60 Unicode code points, and retain the first spelling of case-equivalent duplicates. Personal tags stay with a listener’s recording through trash and restore. Removing the listener or permanently deleting the recording erases their tags.
+
+List and detail JSON include `personalTags` in insertion order alongside the storyteller’s shared `tags`. A listener can post `{"tag":"Summer","action":"add"}` or `{"tag":"Summer","action":"remove"}` to `/api/families/{family}/memories/{id}/tags`. Both return `{"personalTags":[...]}`. Adding an existing tag or removing an absent tag is idempotent. The optional `q` list parameter searches recording titles, shared tags, transcript excerpts and the requesting listener’s personal tags before pagination.
+
 ## Account-owned Cloudflare Worker with Apple sign-in
 
 Open the canonical website in a normal browser, including Safari on iPhone. The listener signs in with Apple and then enters a storyteller's code. This build uses an opaque, seven-day browser session. Account membership follows Apple’s verified subject identifier, including when a listener uses Hide My Email. Changing the provider requires listeners to pair again unless you build an explicit, verified account-linking flow.
