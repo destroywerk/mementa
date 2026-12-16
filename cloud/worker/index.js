@@ -24,7 +24,7 @@ async function body(request,limit=8192) {
 }
 function deviceSecret(request) {
   const match=/^Bearer ([a-zA-Z0-9_-]{43,128})$/.exec(request.headers.get("Authorization")||"");
-  requireValue(match,401,"Connect this iPhone to its archive."); return match[1];
+  requireValue(match,401,"Connect this iPhone to its space."); return match[1];
 }
 async function limit(db,action,key,max,seconds) {
   const stamp=now(), slot=Math.floor(stamp/seconds), id=action+":"+await hash(key)+":"+slot;
@@ -35,7 +35,7 @@ async function limit(db,action,key,max,seconds) {
 function callerIP(req) {return req.headers.get("CF-Connecting-IP") || "unknown";}
 async function storyteller(req,db) {
   const row=await db.prepare("SELECT id,name,deleting FROM families WHERE device_hash=?").bind(await hash(deviceSecret(req))).first();
-  requireValue(row,401,"Connect this iPhone to its archive.");return row;
+  requireValue(row,401,"Connect this iPhone to its space.");return row;
 }
 function memberAction(req) {
   requireValue(req.headers.get("Origin")===new URL(req.url).origin && req.headers.get("X-Mementa-Action")==="portal",403,"Use the family website for this action.");
@@ -73,7 +73,7 @@ async function deviceRoutes(req,env,url) {
       row=await db.prepare("SELECT id,name,deleting FROM families WHERE device_hash=?").bind(secret).first();
       requireValue(row,429,"The family pilot is full.");
     }
-    requireValue(!row.deleting,409,"Archive removal is in progress.");return answer({familyID:row.id,familyName:row.name});
+    requireValue(!row.deleting,409,"Space removal is in progress.");return answer({familyID:row.id,familyName:row.name});
   }
   const family=await storyteller(req,db), fid=family.id;
   if(m==="DELETE" && p==="/v1/storytellers") {
@@ -82,7 +82,7 @@ async function deviceRoutes(req,env,url) {
     await db.batch(["versions","memories","codes","listeners","families"].map(t=>db.prepare("DELETE FROM "+t+" WHERE "+(t==="families"?"id":"family")+"=?").bind(fid)));
     return answer();
   }
-  requireValue(!family.deleting,409,"Archive removal is in progress.");
+  requireValue(!family.deleting,409,"Space removal is in progress.");
   if(m==="POST" && p==="/v1/storytellers/code") {
     const {code}=await body(req);requireValue(typeof code==="string"&&/^\d{6}$/.test(code),400,"Choose six digits.");
     await limit(db,"issue",fid,30,600);
@@ -224,9 +224,9 @@ async function website(req,env,url) {
     requireValue(found,403,"This code is incorrect or expired. Ask the storyteller for a new one.");return answer({familyID:found.family});
   }
   const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions|visibility|seen|tags))?)?$/.exec(p);
-  requireValue(match&&uuid.test(match[1]),404,"Unknown archive.");const [,fid,rawID,action]=match;
+  requireValue(match&&uuid.test(match[1]),404,"Unknown space.");const [,fid,rawID,action]=match;
   const membership=await db.prepare("SELECT l.id FROM listeners l JOIN families f ON f.id=l.family WHERE family=? AND account=? AND f.deleting=0").bind(fid,viewer.user).first();
-  requireValue(membership,404,"This archive is unavailable.");
+  requireValue(membership,404,"This space is unavailable.");
   if(!rawID&&m==="GET") {
     const offset=Number(url.searchParams.get("offset")||0);requireValue(Number.isSafeInteger(offset)&&offset>=0,400,"Invalid page.");
     const deleted = url.searchParams.get("deleted") || "0";
@@ -300,6 +300,6 @@ export default {
       if(p.startsWith("/v1/"))return await deviceRoutes(req,env,url);
       if(p.startsWith("/api/"))return await website(req,env,url);
       return answer({error:"Page not found."},404);
-    } catch(e) {return answer({error:e instanceof Problem?e.message:"The archive is temporarily unavailable."},e instanceof Problem?e.status:503);}
+    } catch(e) {return answer({error:e instanceof Problem?e.message:"The space is temporarily unavailable."},e instanceof Problem?e.status:503);}
   }
 };

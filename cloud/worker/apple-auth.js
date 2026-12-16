@@ -43,12 +43,12 @@ async function identity(req, env) {
   const token = readCookie(req, sessionCookie);
   const row = token && await env.DB.prepare("SELECT account AS user, name FROM apple_sessions WHERE token_hash=? AND expires>?")
     .bind(await hash(token), now()).first();
-  requireValue(row, 401, "Sign in with Apple to listen to a family archive.");
+  requireValue(row, 401, "Sign in with Apple to listen to a family space.");
   return row;
 }
 
 function appleReturnURL(env, requestURL) {
-  requireValue(requestURL.protocol === "https:" && requestURL.origin === env.PUBLIC_ORIGIN, 400, "Open the archive at its registered address.");
+  requireValue(requestURL.protocol === "https:" && requestURL.origin === env.PUBLIC_ORIGIN, 400, "Open the space at its registered address.");
   requireValue(env.APPLE_CLIENT_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY, 503, "Apple sign-in needs configuration.");
   return env.PUBLIC_ORIGIN + "/auth/apple/callback";
 }
@@ -185,7 +185,7 @@ async function issueAppleSession(req, env, claims) {
 
 async function nativeSignIn(req, env, url) {
   requireValue(req.method === "POST", 405, "Use POST to sign in.");
-  requireValue(url.protocol === "https:" && url.origin === env.PUBLIC_ORIGIN, 400, "Open the registered archive.");
+  requireValue(url.protocol === "https:" && url.origin === env.PUBLIC_ORIGIN, 400, "Open the registered space.");
   const db = env.DB;
   if (url.pathname === "/auth/native/challenge") {
     await limit(db, "apple-native-start", callerIP(req), 40, flowAge);
