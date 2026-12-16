@@ -4,6 +4,12 @@ A storyteller shares a ten-minute, six-digit code from Mementa on their iPhone. 
 
 The Worker checks membership on every library, transcript and audio request. D1 stores memberships and private transcript metadata. R2 stores audio behind the Worker. Each recording and transcript belongs to one family. The current pilot caps storage at 64 MiB per family and supports up to 100 families. Audio and completed translations remain available while the storyteller’s device is offline.
 
+## Recording visibility
+
+Listeners can move a recording to Deleted recordings and restore it later. This choice and the New indicator follow their membership across the website and iPhone. Opening a recording explicitly or playing it on the website marks it seen. A storyteller can permanently delete a recording for the whole family. The Worker removes its shared audio, transcript, translations and listener preferences and retains the recording ID to reject an older upload.
+
+Listener requests use the existing session and action headers. The normal `GET /api/families/{family}/memories` lists active recordings and includes `isNew`. Set `deleted=1` to list that listener’s deleted recordings. Post `{"deleted":true}` or `{"deleted":false}` to the recording’s `/visibility` endpoint and post to `/seen` to mark it seen. The storyteller’s bearer-authenticated `DELETE /v1/memories/{id}` can be safely retried. An upload to that deleted ID returns HTTP 410.
+
 ## Account-owned Cloudflare Worker with Apple sign-in
 
 Open the canonical website in a normal browser, including Safari on iPhone. The listener signs in with Apple and then enters a storyteller's code. This build uses an opaque, seven-day browser session. Account membership follows Apple’s verified subject identifier, including when a listener uses Hide My Email. Changing the provider requires listeners to pair again unless you build an explicit, verified account-linking flow.
