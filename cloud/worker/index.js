@@ -40,6 +40,27 @@ async function storyteller(req,db) {
 function memberAction(req) {
   requireValue(req.headers.get("Origin")===new URL(req.url).origin && req.headers.get("X-Mementa-Action")==="portal",403,"Use the family website for this action.");
 }
+// Sweep the private prefix on every retry, even after the SQL rows have been removed.
+async function removeAudio(bucket, prefix) {
+  let cursor;
+  do {
+    const page = await bucket.list({prefix, cursor, limit:100});
+    if (page.objects.length) await bucket.delete(page.objects.map(object => object.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
+async function removeRecording(env, family, id) {
+  const db = env.DB;
+  await db.batch([
+    db.prepare("INSERT OR IGNORE INTO deleted_recordings (family,memory) VALUES (?,?)").bind(family,id),
+    db.prepare("DELETE FROM versions WHERE family=? AND memory=?").bind(family,id),
+    db.prepare("DELETE FROM memories WHERE family=? AND id=?").bind(family,id)
+  ]);
+  await removeAudio(env.BUCKET, family+"/"+id+"/");
+  return answer();
+}
+
 async function deviceRoutes(req,env,url) {
   const db=env.DB,p=url.pathname,m=req.method,ip=callerIP(req);
   if(m==="POST" && p==="/v1/storytellers") {
@@ -57,8 +78,7 @@ async function deviceRoutes(req,env,url) {
   const family=await storyteller(req,db), fid=family.id;
   if(m==="DELETE" && p==="/v1/storytellers") {
     await db.prepare("UPDATE families SET deleting=1 WHERE id=?").bind(fid).run();
-    const list=await db.prepare("SELECT object_key FROM memories WHERE family=?").bind(fid).all();
-    for(let pos=0;pos<list.results.length;pos+=100)await env.BUCKET.delete(list.results.slice(pos,pos+100).map(row=>row.object_key));
+    await removeAudio(env.BUCKET, fid+"/");
     await db.batch(["versions","memories","codes","listeners","families"].map(t=>db.prepare("DELETE FROM "+t+" WHERE "+(t==="families"?"id":"family")+"=?").bind(fid)));
     return answer();
   }
@@ -95,6 +115,7 @@ async function deviceRoutes(req,env,url) {
   }
   const match=/^\/v1\/memories\/([^/]+)(?:\/(text|versions))?$/.exec(p);
   requireValue(match && uuid.test(match[1]),404,"Unknown recording.");const id=match[1].toLowerCase();
+  if(m==="DELETE" && !match[2]) return removeRecording(env,fid,id);
   if(m==="PUT" && !match[2]) return upload(req,env,fid,id);
   requireValue(m==="POST" && match[2],404,"Unknown recording action.");
   const input=await body(req,300000);const mem=await db.prepare("SELECT fingerprint FROM memories WHERE family=? AND id=?").bind(fid,id).first();
@@ -105,7 +126,8 @@ async function deviceRoutes(req,env,url) {
   requireValue(typeof input.language==="string" && /^[a-z]{2,3}([_-][a-zA-Z]{2,8})*$/.test(input.language),400,"Invalid transcript language.");
   requireValue(target==="original" || input.language.split(/[-_]/)[0]===target,400,"Translation language does not match.");
   const title=target==="original" && typeof input.suggestedTitle==="string"?input.suggestedTitle.trim().slice(0,140):null;
-  await db.prepare("INSERT INTO versions VALUES (?,?,?,?,'ready',?,?,?) ON CONFLICT(family,memory,fingerprint,target) DO UPDATE SET state='ready',language=excluded.language,text=excluded.text,title=excluded.title").bind(fid,id,mem.fingerprint,target,input.language,input.text.trim(),title).run();
+  const write=await db.prepare("INSERT INTO versions SELECT family,id,fingerprint,?,'ready',?,?,? FROM memories WHERE family=? AND id=? AND fingerprint=? ON CONFLICT(family,memory,fingerprint,target) DO UPDATE SET state='ready',language=excluded.language,text=excluded.text,title=excluded.title").bind(target,input.language,input.text.trim(),title,fid,id,mem.fingerprint).run();
+  requireValue(write.meta.changes===1,404,"Recording has not synced.");
   return answer();
 }
 async function requestVersion(db,fid,id,fp,target) {
@@ -114,7 +136,7 @@ async function requestVersion(db,fid,id,fp,target) {
     const original=await db.prepare("SELECT state FROM versions WHERE family=? AND memory=? AND fingerprint=? AND target='original'").bind(fid,id,fp).first();
     requireValue(original?.state==="ready",409,"Wait for the original transcript.");
   }
-  await db.prepare("INSERT OR IGNORE INTO versions VALUES (?,?,?,?,?,NULL,NULL,NULL)").bind(fid,id,fp,target,target==="original"?"awaiting-device":"requested").run();
+  await db.prepare("INSERT OR IGNORE INTO versions SELECT family,id,fingerprint,?,?,NULL,NULL,NULL FROM memories WHERE family=? AND id=? AND fingerprint=?").bind(target,target==="original"?"awaiting-device":"requested",fid,id,fp).run();
 }
 async function upload(req,env,fid,id) {
   const db=env.DB, size=Number(req.headers.get("Content-Length")), encoded=req.headers.get("X-Mementa-Metadata")||"";
@@ -123,6 +145,8 @@ async function upload(req,env,fid,id) {
   try {meta=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))));} catch {throw new Problem(400,"Invalid recording metadata.");}
   requireValue(meta&&String(meta.id).toLowerCase()===id&&Number.isFinite(meta.duration)&&meta.duration>=0&&typeof meta.created==="string"&&Number.isFinite(Date.parse(meta.created))&&Array.isArray(meta.tags)&&meta.tags.length<=100&&meta.tags.every(t=>typeof t==="string"&&t.length<=120)&&(meta.title==null || typeof meta.title==="string"&&meta.title.length<=500),400,"Invalid recording metadata.");
   meta={id,title:meta.title||null,tags:meta.tags,created:meta.created,duration:meta.duration};
+  const deleted = () => db.prepare("SELECT 1 FROM deleted_recordings WHERE family=? AND memory=?").bind(fid,id).first();
+  requireValue(!await deleted(),410,"The storyteller deleted this recording.");
   const existing=await db.prepare("SELECT object_key,fingerprint,bytes FROM memories WHERE family=? AND id=?").bind(fid,id).first();
   await limit(db,"upload",fid,240,3600);
   const used=await db.prepare("SELECT SUM(bytes) AS used FROM memories WHERE family=?").bind(fid).first();
@@ -134,13 +158,16 @@ async function upload(req,env,fid,id) {
   try {
     requireValue(stored.size===size,400,"Transfer was interrupted.");
     const keep=existing?.fingerprint===fp?existing.object_key:object;
-    const capacity="(SELECT COALESCE(SUM(bytes),0) FROM memories WHERE family=? AND id<>?)+?<=67108864 AND EXISTS(SELECT 1 FROM families WHERE id=? AND deleting=0)";
+    const capacity="(SELECT COALESCE(SUM(bytes),0) FROM memories WHERE family=? AND id<>?)+?<=67108864 AND EXISTS(SELECT 1 FROM families WHERE id=? AND deleting=0) AND NOT EXISTS(SELECT 1 FROM deleted_recordings WHERE family=? AND memory=?)";
     const sql=existing?
       "UPDATE memories SET metadata=?,fingerprint=?,object_key=?,bytes=? WHERE family=? AND id=? AND object_key=? AND "+capacity:
       "INSERT OR IGNORE INTO memories(metadata,fingerprint,object_key,bytes,family,id) SELECT ?,?,?,?,?,? WHERE "+capacity;
-    const args=[JSON.stringify(meta),fp,keep,size,fid,id];if(existing)args.push(existing.object_key);args.push(fid,id,size,fid);
+    const args=[JSON.stringify(meta),fp,keep,size,fid,id];if(existing)args.push(existing.object_key);args.push(fid,id,size,fid,fid,id);
     const result=await db.batch([db.prepare(sql).bind(...args), db.prepare("INSERT OR IGNORE INTO versions SELECT family,id,fingerprint,'original','awaiting-device',NULL,NULL,NULL FROM memories WHERE family=? AND id=? AND fingerprint=?").bind(fid,id,fp)]);
-    requireValue(result[0].meta.changes===1,409,"The recording changed. Retry upload.");
+    if (!result[0].meta.changes) {
+      requireValue(!await deleted(),410,"The storyteller deleted this recording.");
+      throw new Problem(409,"The recording changed. Retry upload.");
+    }
     if(keep!==object)await env.BUCKET.delete(object);
     else if(existing && existing.object_key!==object)await env.BUCKET.delete(existing.object_key);
   } catch(e) {
@@ -165,18 +192,36 @@ async function website(req,env,url) {
     const found=await db.prepare("SELECT c.family FROM codes c JOIN listeners l ON l.family=c.family AND l.account=? WHERE c.code_hash=? AND c.expires>?").bind(viewer.user,codeHash,stamp).first();
     requireValue(found,403,"This code is incorrect or expired. Ask the storyteller for a new one.");return answer({familyID:found.family});
   }
-  const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions))?)?$/.exec(p);
+  const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions|visibility|seen))?)?$/.exec(p);
   requireValue(match&&uuid.test(match[1]),404,"Unknown archive.");const [,fid,rawID,action]=match;
   const membership=await db.prepare("SELECT l.id FROM listeners l JOIN families f ON f.id=l.family WHERE family=? AND account=? AND f.deleting=0").bind(fid,viewer.user).first();
   requireValue(membership,404,"This archive is unavailable.");
   if(!rawID&&m==="GET") {
     const offset=Number(url.searchParams.get("offset")||0);requireValue(Number.isSafeInteger(offset)&&offset>=0,400,"Invalid page.");
-    const result=await db.prepare("SELECT m.metadata,v.title,v.text FROM memories m LEFT JOIN versions v ON v.family=m.family AND v.memory=m.id AND v.fingerprint=m.fingerprint AND v.target='original' WHERE m.family=? ORDER BY json_extract(m.metadata,'$.created') DESC,m.id LIMIT 41 OFFSET ?").bind(fid,offset).all();
-    return answer({memories:result.results.slice(0,40).map(r=>{const meta=JSON.parse(r.metadata);return {...meta,title:meta.title||r.title,excerpt:(r.text||"").slice(0,800)};}),nextOffset:result.results.length>40?offset+40:null});
+    const deleted = url.searchParams.get("deleted") || "0";
+    requireValue(deleted==="0" || deleted==="1",400,"Invalid recording filter.");
+    const result=await db.prepare(`SELECT m.metadata,v.title,v.text,s.seen FROM memories m
+      LEFT JOIN versions v ON v.family=m.family AND v.memory=m.id AND v.fingerprint=m.fingerprint AND v.target='original'
+      LEFT JOIN listener_recordings s ON s.listener=? AND s.family=m.family AND s.memory=m.id
+      WHERE m.family=? AND COALESCE(s.deleted,0)=? ORDER BY json_extract(m.metadata,'$.created') DESC,m.id LIMIT 41 OFFSET ?`)
+      .bind(membership.id,fid,Number(deleted),offset).all();
+    return answer({memories:result.results.slice(0,40).map(r=>{const meta=JSON.parse(r.metadata);return {...meta,isNew:!r.seen,title:meta.title||r.title,excerpt:(r.text||"").slice(0,800)};}),nextOffset:result.results.length>40?offset+40:null});
   }
   requireValue(rawID && uuid.test(rawID),404,"Recording is unavailable.");const id=rawID.toLowerCase();
-  const memory=await db.prepare("SELECT * FROM memories WHERE family=? AND id=?").bind(fid,id).first();
+  const memory=await db.prepare("SELECT m.*,s.seen,s.deleted FROM memories m LEFT JOIN listener_recordings s ON s.listener=? AND s.family=m.family AND s.memory=m.id WHERE m.family=? AND m.id=?").bind(membership.id,fid,id).first();
   requireValue(memory,404,"Recording is unavailable.");
+  if (m==="POST" && (action==="visibility" || action==="seen")) {
+    const column = action==="seen" ? "seen" : "deleted";
+    const value = action==="seen" ? true : (await body(req)).deleted;
+    requireValue(typeof value==="boolean",400,"Choose whether to move this recording to deleted recordings.");
+    const result = await db.prepare(`INSERT INTO listener_recordings(listener,family,memory,${column})
+      SELECT l.id,m.family,m.id,? FROM memories m JOIN listeners l ON l.family=m.family
+      WHERE l.id=? AND m.family=? AND m.id=?
+      ON CONFLICT(listener,family,memory) DO UPDATE SET ${column}=excluded.${column}`)
+      .bind(Number(value),membership.id,fid,id).run();
+    requireValue(result.meta.changes===1,404,"Recording is unavailable.");
+    return answer();
+  }
   if(action==="audio" && (m==="GET"||m==="HEAD")) {
     let start=0,end=memory.bytes-1,range=req.headers.get("Range");
     if(range) {
@@ -197,7 +242,7 @@ async function website(req,env,url) {
   requireValue(!action&&m==="GET",404,"Unknown recording action.");
   const versions=await db.prepare("SELECT target,state,text,language,title FROM versions WHERE family=? AND memory=? AND fingerprint=?").bind(fid,id,memory.fingerprint).all();
   const meta=JSON.parse(memory.metadata);
-  return answer({...meta,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
+  return answer({...meta,isNew:!memory.seen,deleted:!!memory.deleted,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
 }
 export default {
   async fetch(req,env) {
