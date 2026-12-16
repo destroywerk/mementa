@@ -176,6 +176,37 @@ async function upload(req,env,fid,id) {
   }
   return answer();
 }
+// The outer recording is aliased as m. Bind the authenticated membership for each query.
+const personalTagsColumn = `(SELECT json_group_array(tag) FROM
+  (SELECT tag FROM personal_tags WHERE listener=? AND family=m.family AND memory=m.id ORDER BY position)) AS personal_tags`;
+
+const personalTagKey = tag => tag.normalize("NFC").toLowerCase().normalize("NFC");
+
+async function changePersonalTag(req, db, listener, family, id) {
+  const {action, tag:raw} = await body(req);
+  requireValue(action==="add" || action==="remove",400,"Choose add or remove.");
+  const tag = typeof raw==="string" ? raw.trim() : "";
+  requireValue(tag && Array.from(tag).length<=60,400,"Use a tag with 1 to 60 characters.");
+  const key = personalTagKey(tag);
+  const add = db.prepare(`INSERT OR IGNORE INTO personal_tags(listener,family,memory,tag_key,tag)
+    SELECT l.id,m.family,m.id,?,? FROM memories m JOIN listeners l ON l.family=m.family
+    WHERE l.id=? AND m.family=? AND m.id=?
+      AND (SELECT COUNT(*) FROM personal_tags WHERE listener=l.id AND family=m.family AND memory=m.id)<32`)
+    .bind(key,tag,listener,family,id);
+  const remove = db.prepare("DELETE FROM personal_tags WHERE listener=? AND family=? AND memory=? AND tag_key=?")
+    .bind(listener,family,id,key);
+  const read = db.prepare(`SELECT ${personalTagsColumn} FROM memories m JOIN listeners l ON l.family=m.family
+    WHERE l.id=? AND m.family=? AND m.id=?`).bind(listener,listener,family,id);
+  const [,snapshot] = await db.batch([action==="add"?add:remove,read]);
+  requireValue(snapshot.results.length,404,"Recording is unavailable.");
+  const personalTags = JSON.parse(snapshot.results[0].personal_tags);
+  if (action==="add") {
+    requireValue(personalTags.some(value=>personalTagKey(value)===key),409,
+      "You can add up to 32 personal tags to a recording.");
+  }
+  return answer({personalTags});
+}
+
 async function website(req,env,url) {
   const db=env.DB,p=url.pathname,m=req.method;
   const viewer=await identity(req,env);
@@ -192,7 +223,7 @@ async function website(req,env,url) {
     const found=await db.prepare("SELECT c.family FROM codes c JOIN listeners l ON l.family=c.family AND l.account=? WHERE c.code_hash=? AND c.expires>?").bind(viewer.user,codeHash,stamp).first();
     requireValue(found,403,"This code is incorrect or expired. Ask the storyteller for a new one.");return answer({familyID:found.family});
   }
-  const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions|visibility|seen))?)?$/.exec(p);
+  const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions|visibility|seen|tags))?)?$/.exec(p);
   requireValue(match&&uuid.test(match[1]),404,"Unknown archive.");const [,fid,rawID,action]=match;
   const membership=await db.prepare("SELECT l.id FROM listeners l JOIN families f ON f.id=l.family WHERE family=? AND account=? AND f.deleting=0").bind(fid,viewer.user).first();
   requireValue(membership,404,"This archive is unavailable.");
@@ -200,16 +231,26 @@ async function website(req,env,url) {
     const offset=Number(url.searchParams.get("offset")||0);requireValue(Number.isSafeInteger(offset)&&offset>=0,400,"Invalid page.");
     const deleted = url.searchParams.get("deleted") || "0";
     requireValue(deleted==="0" || deleted==="1",400,"Invalid recording filter.");
-    const result=await db.prepare(`SELECT m.metadata,v.title,v.text,s.seen FROM memories m
+    const query = (url.searchParams.get("q") || "").trim();
+    requireValue(Array.from(query).length<=200,400,"Use a shorter search.");
+    const sharedSearch = query.toLowerCase();
+    const search = query ? ` AND (
+      instr(lower(COALESCE(json_extract(m.metadata,'$.title'),v.title,'')),?)>0
+      OR EXISTS(SELECT 1 FROM json_each(m.metadata,'$.tags') WHERE instr(lower(value),?)>0)
+      OR instr(lower(substr(COALESCE(v.text,''),1,800)),?)>0
+      OR EXISTS(SELECT 1 FROM personal_tags WHERE listener=? AND family=m.family AND memory=m.id AND instr(tag_key,?)>0))` : "";
+    const searchArgs = query ? [sharedSearch,sharedSearch,sharedSearch,membership.id,personalTagKey(query)] : [];
+    const result=await db.prepare(`SELECT m.metadata,v.title,v.text,s.seen,${personalTagsColumn} FROM memories m
       LEFT JOIN versions v ON v.family=m.family AND v.memory=m.id AND v.fingerprint=m.fingerprint AND v.target='original'
       LEFT JOIN listener_recordings s ON s.listener=? AND s.family=m.family AND s.memory=m.id
-      WHERE m.family=? AND COALESCE(s.deleted,0)=? ORDER BY json_extract(m.metadata,'$.created') DESC,m.id LIMIT 41 OFFSET ?`)
-      .bind(membership.id,fid,Number(deleted),offset).all();
-    return answer({memories:result.results.slice(0,40).map(r=>{const meta=JSON.parse(r.metadata);return {...meta,isNew:!r.seen,title:meta.title||r.title,excerpt:(r.text||"").slice(0,800)};}),nextOffset:result.results.length>40?offset+40:null});
+      WHERE m.family=? AND COALESCE(s.deleted,0)=?${search} ORDER BY json_extract(m.metadata,'$.created') DESC,m.id LIMIT 41 OFFSET ?`)
+      .bind(membership.id,membership.id,fid,Number(deleted),...searchArgs,offset).all();
+    return answer({memories:result.results.slice(0,40).map(r=>{const meta=JSON.parse(r.metadata);return {...meta,personalTags:JSON.parse(r.personal_tags),isNew:!r.seen,title:meta.title||r.title,excerpt:(r.text||"").slice(0,800)};}),nextOffset:result.results.length>40?offset+40:null});
   }
   requireValue(rawID && uuid.test(rawID),404,"Recording is unavailable.");const id=rawID.toLowerCase();
   const memory=await db.prepare("SELECT m.*,s.seen,s.deleted FROM memories m LEFT JOIN listener_recordings s ON s.listener=? AND s.family=m.family AND s.memory=m.id WHERE m.family=? AND m.id=?").bind(membership.id,fid,id).first();
   requireValue(memory,404,"Recording is unavailable.");
+  if(m==="POST" && action==="tags")return changePersonalTag(req,db,membership.id,fid,id);
   if (m==="POST" && (action==="visibility" || action==="seen")) {
     const column = action==="seen" ? "seen" : "deleted";
     const value = action==="seen" ? true : (await body(req)).deleted;
@@ -240,9 +281,12 @@ async function website(req,env,url) {
     const {target}=await body(req);await requestVersion(db,fid,id,memory.fingerprint,target);return answer({state:"requested"},202);
   }
   requireValue(!action&&m==="GET",404,"Unknown recording action.");
-  const versions=await db.prepare("SELECT target,state,text,language,title FROM versions WHERE family=? AND memory=? AND fingerprint=?").bind(fid,id,memory.fingerprint).all();
+  const [versions,tags]=await Promise.all([
+    db.prepare("SELECT target,state,text,language,title FROM versions WHERE family=? AND memory=? AND fingerprint=?").bind(fid,id,memory.fingerprint).all(),
+    db.prepare("SELECT tag FROM personal_tags WHERE listener=? AND family=? AND memory=? ORDER BY position").bind(membership.id,fid,id).all()
+  ]);
   const meta=JSON.parse(memory.metadata);
-  return answer({...meta,isNew:!memory.seen,deleted:!!memory.deleted,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
+  return answer({...meta,personalTags:tags.results.map(row=>row.tag),isNew:!memory.seen,deleted:!!memory.deleted,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
 }
 export default {
   async fetch(req,env) {
