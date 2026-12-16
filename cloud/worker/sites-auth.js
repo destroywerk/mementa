@@ -6,3 +6,7 @@ function identity(req) {
   return {user,name:(name||email).slice(0,160)};
 }
 function authRoutes() { return answer({error:"Page not found."},404); }
+
+function pushConfigured() { return false; }
+function pushRegistration() { return answer({error:"Page not found."},404); }
+async function drainMemoryPush() {}

@@ -61,7 +61,7 @@ async function removeRecording(env, family, id) {
   return answer();
 }
 
-async function deviceRoutes(req,env,url) {
+async function deviceRoutes(req,env,url,ctx) {
   const db=env.DB,p=url.pathname,m=req.method,ip=callerIP(req);
   if(m==="POST" && p==="/v1/storytellers") {
     const secret=await hash(deviceSecret(req)), input=await body(req);
@@ -116,7 +116,7 @@ async function deviceRoutes(req,env,url) {
   const match=/^\/v1\/memories\/([^/]+)(?:\/(text|versions))?$/.exec(p);
   requireValue(match && uuid.test(match[1]),404,"Unknown recording.");const id=match[1].toLowerCase();
   if(m==="DELETE" && !match[2]) return removeRecording(env,fid,id);
-  if(m==="PUT" && !match[2]) return upload(req,env,fid,id);
+  if(m==="PUT" && !match[2]) return upload(req,env,fid,id,ctx);
   requireValue(m==="POST" && match[2],404,"Unknown recording action.");
   const input=await body(req,300000);const mem=await db.prepare("SELECT fingerprint FROM memories WHERE family=? AND id=?").bind(fid,id).first();
   requireValue(mem && mem.fingerprint===input.fingerprint,404,"Recording has not synced.");
@@ -138,7 +138,7 @@ async function requestVersion(db,fid,id,fp,target) {
   }
   await db.prepare("INSERT OR IGNORE INTO versions SELECT family,id,fingerprint,?,?,NULL,NULL,NULL FROM memories WHERE family=? AND id=? AND fingerprint=?").bind(target,target==="original"?"awaiting-device":"requested",fid,id,fp).run();
 }
-async function upload(req,env,fid,id) {
+async function upload(req,env,fid,id,ctx) {
   const db=env.DB, size=Number(req.headers.get("Content-Length")), encoded=req.headers.get("X-Mementa-Metadata")||"";
   requireValue(Number.isSafeInteger(size)&&size>0&&size<=64*1024*1024 && req.body,413,"A pilot recording can be up to 64 MB.");
   requireValue(encoded.length<=16000,400,"Recording metadata is too large.");let meta;
@@ -174,6 +174,7 @@ async function upload(req,env,fid,id) {
     const active=await db.prepare("SELECT object_key FROM memories WHERE family=? AND id=?").bind(fid,id).first();
     if(active?.object_key!==object)await env.BUCKET.delete(object);throw e;
   }
+  if (!existing && ctx?.waitUntil && pushConfigured(env))ctx.waitUntil(drainMemoryPush(env));
   return answer();
 }
 // The outer recording is aliased as m. Bind the authenticated membership for each query.
@@ -289,7 +290,8 @@ async function website(req,env,url) {
   return answer({...meta,personalTags:tags.results.map(row=>row.tag),isNew:!memory.seen,deleted:!!memory.deleted,title:meta.title||versions.results.find(v=>v.target==="original")?.title,versions:Object.fromEntries(versions.results.map(v=>[v.target,v]))});
 }
 export default {
-  async fetch(req,env) {
+  async scheduled(_controller,env) { await drainMemoryPush(env); },
+  async fetch(req,env,ctx) {
     try {
       const url=new URL(req.url),p=url.pathname;
       if((req.method==="GET"||req.method==="HEAD") && Object.hasOwn(assets,p)) {
@@ -297,7 +299,8 @@ export default {
         return new Response(req.method==="HEAD"?null:Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),{headers:{...common,"Content-Type":type,"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","Cache-Control":p==="/"?"no-store":"public,max-age=300"}});
       }
       if(p.startsWith("/auth/"))return await authRoutes(req,env,url);
-      if(p.startsWith("/v1/"))return await deviceRoutes(req,env,url);
+      if(p.startsWith("/v1/"))return await deviceRoutes(req,env,url,ctx);
+      if(p.startsWith("/api/push/devices/"))return await pushRegistration(req,env,url);
       if(p.startsWith("/api/"))return await website(req,env,url);
       return answer({error:"Page not found."},404);
     } catch(e) {return answer({error:e instanceof Problem?e.message:"The space is temporarily unavailable."},e instanceof Problem?e.status:503);}
