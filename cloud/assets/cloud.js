@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const labels={en:"English",pl:"Polish",fr:"French",de:"German",es:"Spanish"};
-const model={deleted:false,family:null,records:[],memory:null,target:"original",next:null,generation:0,translation:0,timer:0};
+const model={deleted:false,family:null,records:[],memory:null,target:"original",next:null,generation:0,translation:0,timer:0,searchTimer:0};
 const create=(tag,text,css)=>{const node=document.createElement(tag);node.textContent=text;if(css)node.className=css;return node;};
 async function api(path,method="GET",data) {
   const r=await fetch(path,{method,credentials:"same-origin",headers:method==="GET"?{}:{"Content-Type":"application/json","X-Mementa-Action":"portal"},body:data?JSON.stringify(data):undefined});
@@ -36,7 +36,7 @@ $("connect").onclick=join;
 $("redeem").onsubmit=async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;$("entry-error").textContent="";try{const r=await api("/api/redeem","POST",{code:$("code").value});$("code").value="";await init(r.familyID);}catch(e){$("entry-error").textContent=e.message;}finally{btn.disabled=false;}};
 const root=()=>"/api/families/"+model.family+"/memories";
 function clearReader() {
-  ++model.generation;++model.translation;clearTimeout(model.timer);stopAudio();model.memory=null;
+  ++model.generation;++model.translation;clearTimeout(model.timer);clearTimeout(model.searchTimer);stopAudio();model.memory=null;
   $("text").textContent="";$("reader").hidden=true;$("empty").hidden=false;
 }
 async function openFamily(deleted=false) {
@@ -51,14 +51,14 @@ async function openFamily(deleted=false) {
   await load(0);
 }
 async function load(offset) {
-  const generation=model.generation;const result=await api(root()+"?offset="+offset+(model.deleted?"&deleted=1":""));if(model.generation!==generation)return;
+  const generation=model.generation;const result=await api(root()+"?offset="+offset+"&q="+encodeURIComponent($("search").value.trim())+(model.deleted?"&deleted=1":""));if(model.generation!==generation)return;
   model.records=offset?model.records.concat(result.memories):result.memories;model.next=result.nextOffset;$("more").hidden=model.next===null;draw();
   const selection=model.records.find(m=>m.id===model.memory?.id)||model.records[0];if(selection)await read(selection.id);else clearReader();
 }
 function day(raw){return new Intl.DateTimeFormat(undefined,{year:"numeric",month:"long",day:"numeric"}).format(new Date(raw));}
 function title(m){return m.title||"Memory · "+day(m.created);}
 function draw() {
-  const needle=$("search").value.trim().toLocaleLowerCase();const shown=model.records.filter(m=>[title(m),...m.tags,m.excerpt].join(" ").toLocaleLowerCase().includes(needle));
+  const needle=$("search").value.trim();const shown=model.records;
   $("count").textContent=shown.length+(shown.length===1?" recording":" recordings");$("records").replaceChildren();
   for(const m of shown){const b=create("button","","record");b.setAttribute("aria-current",String(model.memory?.id===m.id));b.append(create("span","","cover crop-"+(parseInt(m.id.slice(-1),16)%4)),create("strong",title(m)),create("span",(m.isNew?"New · ":"")+day(m.created),"meta"));b.onclick=()=>read(m.id,true).catch(report);$("records").append(b);}
   if(needle&&!shown.length)$("records").append(create("p","No matching memories.","status"));
@@ -73,8 +73,9 @@ async function read(id,focus=false) {
   }
   if(serial!==model.generation)return;
   if(m.deleted!==undefined && m.deleted!==model.deleted){await load(0);return;}
-  const changed=m.id!==model.memory?.id;if(changed){model.target="original";++model.translation;}
+  const changed=m.id!==model.memory?.id;if(changed){model.target="original";++model.translation;$("tag-error").textContent="";$("personal-tag-input").value="";}
   model.memory=m;draw();$("empty").hidden=true;$("reader").hidden=false;$("title").textContent=title(m);$("date").textContent=day(m.created);
+  drawPersonalTags(m.personalTags||[]);
   $("tags").replaceChildren(...m.tags.map(t=>create("span",t,"tag")));
   if(changed){$("player").src=root()+"/"+id+"/audio";$("download").href=$("player").src;$("download").download=title(m)+".m4a";}
   const original=m.versions.original;const choices=[new Option("Original","original")];
@@ -83,6 +84,37 @@ async function read(id,focus=false) {
   if(focus){await markSeen();if(serial!==model.generation)return;$("title").focus({preventScroll:true});if(matchMedia("(max-width:720px)").matches)$("reader").scrollIntoView({block:"start"});}
   if(m.versions[model.target]?.state!=="ready")model.timer=setTimeout(()=>read(id).catch(report),12000);
 }
+function drawPersonalTags(tags) {
+  $("personal-tag-list").replaceChildren(...tags.map(tag=>{
+    const remove=create("button",tag+" ×");
+    remove.type="button";
+    remove.setAttribute("aria-label","Remove personal tag "+tag);
+    remove.onclick=()=>editPersonalTag(tag,"remove");
+    return remove;
+  }));
+}
+let editingTag=false;
+async function editPersonalTag(tag,action) {
+  const memory=model.memory, family=model.family;
+  if(!memory || editingTag)return;
+  if(!tag.trim() || Array.from(tag.trim()).length>60){$("tag-error").textContent="Use a tag with 1 to 60 characters.";return;}
+  editingTag=true;
+  const controls=[...$("personal-tag-list").querySelectorAll("button"),...$("personal-tag-form").elements];
+  controls.forEach(control=>control.disabled=true);
+  $("tag-error").textContent="";
+  try {
+    const result=await api(root()+"/"+memory.id+"/tags","POST",{tag,action});
+    if(family!==model.family || memory.id!==model.memory?.id)return;
+    model.memory.personalTags=result.personalTags;
+    const row=model.records.find(r=>r.id===memory.id);
+    if(row)row.personalTags=result.personalTags;
+    if(action==="add")$("personal-tag-input").value="";
+    drawPersonalTags(result.personalTags);
+    if($("search").value.trim())await load(0);
+  }catch(error){if(memory.id===model.memory?.id && family===model.family)$("tag-error").textContent=error.message;}
+  finally{editingTag=false;controls.forEach(control=>control.disabled=false);}
+}
+$("personal-tag-form").onsubmit=e=>{e.preventDefault();editPersonalTag($("personal-tag-input").value,"add");};
 async function markSeen() {
   const memory=model.memory;
   if(!memory?.isNew)return;
@@ -124,7 +156,10 @@ $("language").onchange=async e=>{
   if(serial!==model.translation)return;
   try {await api(root()+"/"+m.id+"/versions","POST",{target});if(serial===model.translation)await read(m.id);}catch(e){if(serial===model.translation)report(e);}
 };
-$("family").onchange=()=>openFamily().catch(report);$("refresh").onclick=()=>load(0).catch(report);$("more").onclick=()=>load(model.next).catch(report);$("search").oninput=draw;
+$("family").onchange=()=>openFamily().catch(report);$("refresh").onclick=()=>load(0).catch(report);$("more").onclick=()=>load(model.next).catch(report);$("search").oninput=()=>{
+  ++model.generation;clearTimeout(model.timer);clearTimeout(model.searchTimer);
+  model.searchTimer=setTimeout(()=>load(0).catch(report),180);
+};
 for(const mode of ["list","grid"])$(mode+"-view").onclick=()=>{$("records").classList.toggle("grid",mode==="grid");for(const m of ["list","grid"])$(m+"-view").setAttribute("aria-pressed",String(m===mode));};
 $("print").onclick=()=>window.print();
 init();

@@ -149,3 +149,14 @@ dialog input[readonly] { margin-bottom:.6rem }
 #player { max-width:100%; width:100%; margin-top:1rem; min-height:42px; display:block }
 #more { margin-top:.75rem }
 .cloud-text { font-size:1.12rem; line-height:1.65; white-space:pre-wrap; padding:.65rem .3rem 1rem; overflow-wrap:anywhere }
+
+.personal-tags { padding:1rem 0; border-bottom:1px solid var(--edge) }
+.personal-tags h3 { font-size:1.35rem }
+.personal-tags .status { margin:.35rem 0 .65rem }
+#personal-tag-list { margin-bottom:.65rem }
+#personal-tag-list:empty { display:none }
+#personal-tag-list button { max-width:100%; overflow-wrap:anywhere; text-align:left }
+#personal-tag-form { display:flex; gap:.5rem; max-width:32rem }
+#personal-tag-form button { flex-shrink:0 }
+#tag-error:empty { display:none }
+@media print { .personal-tags { display:none } }
