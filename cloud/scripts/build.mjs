@@ -20,8 +20,9 @@ for (const [filename, type] of Object.entries(types)) {
 }
 await mkdir(output, {recursive:true});
 const provider = await readFile(apple ? "worker/apple-auth.js" : "worker/sites-auth.js", "utf8");
+const push = apple ? await readFile("worker/push.js","utf8") : "";
 const application = await readFile("worker/index.js", "utf8");
-await writeFile(output + "/index.js", "const assets=" + JSON.stringify(assets) + ";\n" + provider + "\n" + application);
+await writeFile(output + "/index.js", "const assets=" + JSON.stringify(assets) + ";\n" + provider + "\n" + push + "\n" + application);
 if (!apple) {
   await mkdir("dist/.openai", {recursive:true});
   await copyFile(".openai/hosting.json", "dist/.openai/hosting.json");
