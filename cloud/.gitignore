@@ -4,3 +4,5 @@ dist/
 .env*
 *.p8
 wrangler.toml
+!fixtures/demo-garden.m4a
+!fixtures/demo-station.m4a

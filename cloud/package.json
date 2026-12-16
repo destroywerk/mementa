@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/build.mjs && node scripts/test.mjs && node scripts/build.mjs standalone && node scripts/test-apple.mjs && node scripts/test-push.mjs",
+    "test": "node scripts/build.mjs && node scripts/test.mjs && node scripts/build.mjs standalone && node scripts/test-apple.mjs && node scripts/test-push.mjs && node scripts/test-billing.mjs",
     "validate": "node scripts/validate-artifact.mjs",
     "build:standalone": "node scripts/build.mjs standalone"
   }
