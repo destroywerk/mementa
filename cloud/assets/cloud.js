@@ -209,7 +209,7 @@ async function accountDialog() {
   $("account-plan").textContent="Checking your plan…";$("account-error").textContent="";
   try {
     const access=await api("/api/entitlement"+(model.family?"?familyID="+encodeURIComponent(model.family):""));
-    $("account-plan").textContent=access.source==="pilot"?"Your private pilot account includes access to all paired recordings.":
+    $("account-plan").textContent=access.source==="pilot"?"Your private pilot account includes every recording in the family spaces your relatives share with you.":
       access.scope==="demo"?"Your sandbox subscription unlocks the fictional demo recordings.":access.source==="subscription"?"Your listener subscription includes every recording in your paired family spaces.":
       "Free plan · Listen to the latest recording in each family space.";
     $("buy-help").hidden=access.hasFullAccess;
