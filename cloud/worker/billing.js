@@ -105,7 +105,7 @@ async function entitlement(env,account,transaction,familyID=null) {
     }
   }
   const result=source=>({appAccountToken:billing.account_token,hasFullAccess:source!=="free",source,expiresAt:null,scope:"account"});
-  if (billing.pilot)return result("pilot");
+  if (billing.pilot && !demo)return result("pilot");
   const read=()=>db.prepare("SELECT environment,original_id,valid_until,verified_at FROM store_subscriptions WHERE account=? AND (environment='Production' OR (?=1 AND environment='Sandbox')) ORDER BY environment ASC, valid_until DESC")
     .bind(account,Number(demo)).all();
   let rows=(await read()).results;

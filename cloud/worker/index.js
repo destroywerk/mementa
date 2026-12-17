@@ -88,8 +88,12 @@ async function deviceRoutes(req,env,url,ctx) {
     await limit(db,"issue",fid,30,600);
     const expiry=now()+30*60;
     try {
-      await db.batch([db.prepare("DELETE FROM codes WHERE expires<=? OR family=?").bind(now(),fid),db.prepare("INSERT INTO codes VALUES (?,?,?)").bind(await hash(code),fid,expiry)]);
-    } catch (e) {if(/UNIQUE/i.test(e.message))throw new Problem(409,"Generate another code.");throw e;}
+      await db.batch([
+        db.prepare("DELETE FROM invite_redemptions WHERE expires<=unixepoch()"),
+        db.prepare("DELETE FROM codes WHERE expires<=unixepoch() OR family=?").bind(fid),
+        db.prepare("INSERT INTO codes(code_hash,family,expires) VALUES (?,?,?)").bind(await hash(code),fid,expiry)
+      ]);
+    } catch (e) {if(/UNIQUE|invite already redeemed/i.test(e.message))throw new Problem(409,"Generate another code.");throw e;}
     return answer({code,expiresAt:new Date(expiry*1000).toISOString().replace(".000Z","Z")});
   }
   if(m==="GET" && p==="/v1/storytellers/listeners") {
@@ -228,10 +232,27 @@ async function website(req,env,url) {
   if(p==="/api/redeem" && m==="POST") {
     await limit(db,"redeem-account",viewer.user,6,600);await limit(db,"redeem-ip",callerIP(req),24,600);
     const {code}=await body(req);requireValue(typeof code==="string"&&/^\d{6}$/.test(code),400,"Enter the six-digit code from the storyteller’s iPhone.");
-    const codeHash=await hash(code),stamp=now();
-    await db.prepare("INSERT OR IGNORE INTO listeners(id,family,account,name) SELECT ?,family,?,? FROM codes WHERE code_hash=? AND expires>?").bind(crypto.randomUUID(),viewer.user,viewer.name,codeHash,stamp).run();
-    const found=await db.prepare("SELECT c.family FROM codes c JOIN listeners l ON l.family=c.family AND l.account=? JOIN families f ON f.id=c.family WHERE c.code_hash=? AND c.expires>?").bind(viewer.user,codeHash,stamp).first();
-    requireValue(found,403,"This code is incorrect or expired. Ask the storyteller for a new one.");return answer({familyID:found.family});
+    const codeHash=await hash(code);
+    // D1 commits membership, receipt and consumption together. A retry reads the same receipt
+    // even if another relative has since received a different code.
+    const [,,,receipt]=await db.batch([
+      db.prepare(`INSERT OR IGNORE INTO listeners(id,family,account,name)
+        SELECT ?,c.family,?,? FROM codes c JOIN families f ON f.id=c.family
+        WHERE c.code_hash=? AND c.expires>unixepoch() AND f.deleting=0`)
+        .bind(crypto.randomUUID(),viewer.user,viewer.name,codeHash),
+      db.prepare(`INSERT INTO invite_redemptions(code_hash,listener,expires)
+        SELECT c.code_hash,l.id,c.expires FROM codes c JOIN listeners l ON c.family=l.family
+        JOIN families f ON f.id=c.family
+        WHERE c.code_hash=? AND l.account=? AND c.expires>unixepoch() AND f.deleting=0`)
+        .bind(codeHash,viewer.user),
+      db.prepare("DELETE FROM codes WHERE code_hash=? AND EXISTS(SELECT 1 FROM invite_redemptions WHERE code_hash=codes.code_hash)").bind(codeHash),
+      db.prepare(`SELECT l.family FROM invite_redemptions r JOIN listeners l ON l.id=r.listener
+        JOIN families f ON f.id=l.family
+        WHERE r.code_hash=? AND r.expires>unixepoch() AND l.account=? AND f.deleting=0`)
+        .bind(codeHash,viewer.user)
+    ]);
+    requireValue(receipt.results.length,403,"Ask the storyteller for a new code. This code may have expired or already been used.");
+    return answer({familyID:receipt.results[0].family});
   }
   const match=/^\/api\/families\/([^/]+)\/memories(?:\/([^/]+)(?:\/(audio|versions|visibility|seen|tags))?)?$/.exec(p);
   requireValue(match&&uuid.test(match[1]),404,"Unknown space.");const [,fid,rawID,action]=match;
