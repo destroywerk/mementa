@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
 import worker from '../dist/server/index.js';
-const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0002_apple_sessions.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));db.exec(await readFile('drizzle/0004_listener_recordings.sql','utf8'));db.exec(await readFile('drizzle/0005_personal_tags.sql','utf8'));db.exec(await readFile('drizzle/0007_listener_entitlements.sql','utf8'));
+const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(await readFile('drizzle/0000_family_archives.sql','utf8'));db.exec(await readFile('drizzle/0002_apple_sessions.sql','utf8'));db.exec(await readFile('drizzle/0001_family_erasure.sql','utf8'));db.exec(await readFile('drizzle/0004_listener_recordings.sql','utf8'));db.exec(await readFile('drizzle/0005_personal_tags.sql','utf8'));db.exec(await readFile('drizzle/0007_listener_entitlements.sql','utf8'));db.exec(await readFile('drizzle/0009_single_use_invites.sql','utf8'));
 class Stmt {
   constructor(sql,args=[]){this.sql=sql;this.args=args;}
   bind(...args){return new Stmt(this.sql,args);}
@@ -33,7 +33,21 @@ assert.equal((await call('/v1/storytellers','POST',device(keyA),{})).familyID,a.
 const issued=await call('/v1/storytellers/code','POST',device(keyA),{code:'012345'});
 assert(Math.abs(Date.parse(issued.expiresAt)-Date.now()-30*60*1000)<2000);
 await call('/v1/storytellers/code','POST',device(keyB),{code:'012345'},409);
-for(const u of ['listener1','listener2'])assert.equal((await call('/api/redeem','POST',user(u),{code:'012345'})).familyID,a.familyID);
+const contestants=['listener1','listener2'];
+const compete=await Promise.all(contestants.map(u=>request('/api/redeem','POST',user(u),{code:'012345'})));
+assert.deepEqual(compete.map(r=>r.status).sort(),[200,403]);
+const winner=contestants[compete.findIndex(r=>r.ok)],other=contestants.find(u=>u!==winner);
+assert.equal((await call('/v1/storytellers/listeners','GET',device(keyA))).listeners.length,1);
+const retry=()=>call('/api/redeem','POST',user(winner),{code:'012345'});
+assert.equal((await retry()).familyID,a.familyID);
+await call('/v1/storytellers/code','POST',device(keyA),{code:'012345'},409);
+await call('/v1/storytellers/code','POST',device(keyB),{code:'012345'},409);
+await call('/v1/storytellers/code','POST',device(keyA),{code:'456789'});
+assert.equal((await retry()).familyID,a.familyID);
+const same=await Promise.all([1,2].map(()=>call('/api/redeem','POST',user(other),{code:'456789'})));
+assert(same.every(r=>r.familyID===a.familyID));
+await call('/api/redeem','POST',user(other),{code:'012345'},403);
+await call('/api/redeem','POST',user(winner),{code:'456789'},403);
 assert.deepEqual((await call('/api/session','GET',user('listener1'))).families,[{id:a.familyID,name:'First family'}]);
 assert.equal((await call('/v1/storytellers/listeners','GET',device(keyA))).listeners.length,2);
 await call('/api/redeem','POST',{...user('evil'),Origin:'https://other.example'},{code:'012345'},403);
@@ -137,4 +151,4 @@ db.prepare('UPDATE codes SET expires=0').run();await call('/api/redeem','POST',u
 for(let i=0;i<5;i++)await call('/api/redeem','POST',user('new'),{code:'123456'},403);
 await call('/api/redeem','POST',user('new'),{code:'123456'},429);
 await call('/v1/storytellers','DELETE',device(keyA));assert.equal(objs.size,0);await call(base,'GET',user('listener2'),undefined,404);
-console.log('Passed isolated Worker tests for family isolation, reusable codes, collisions, expiry, CSRF, revocation, rate limiting, range playback, transcript sync, listener-specific seen/trash/restore, family-scoped deletion, storage retry and concurrent upload deletion, private tags, full-archive tag search, atomic caps and membership cascades.');
+console.log('Passed isolated Worker tests for family isolation, atomic single-use codes, competing accounts, idempotent retry, code rotation, collisions, expiry, CSRF, revocation, rate limiting, range playback, transcript sync, listener-specific seen/trash/restore, family-scoped deletion, storage retry and concurrent upload deletion, private tags, full-archive tag search, atomic caps and membership cascades.');

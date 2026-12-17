@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import worker from "../dist/standalone/index.js";
 
 const db = new DatabaseSync(":memory:");
-for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions", "0003_native_apple_challenges", "0004_listener_recordings","0005_personal_tags","0007_listener_entitlements"]) {
+for (const file of ["0000_family_archives", "0001_family_erasure", "0002_apple_sessions", "0003_native_apple_challenges", "0004_listener_recordings","0005_personal_tags","0007_listener_entitlements","0009_single_use_invites"]) {
   db.exec(await readFile("drizzle/" + file + ".sql", "utf8"));
 }
 class Statement {
