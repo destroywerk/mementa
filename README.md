@@ -4,7 +4,7 @@ Mementa lets a storyteller share voice recordings and transcripts with people th
 
 ## Hosted family pilot
 
-On the storyteller’s iPhone, open Mementa, enable family sharing and generate a six-digit code. A listener opens the [family website](https://mementa-family.destroywerk.workers.dev), signs in, and enters those digits. Several listeners can use the same code within ten minutes. The storyteller can revoke individual listeners from the phone. Listening and reading are restricted to members of that family.
+On the storyteller’s iPhone, open Mementa, enable family sharing and generate a six-digit code. A listener opens the [family website](https://mementa-family.destroywerk.workers.dev), signs in, and enters those digits. Each code admits one listener within 30 minutes. Generate a fresh code for each additional relative. The storyteller can revoke individual listeners from the phone. Listening and reading are restricted to members of that family.
 
 The hosted pilot uses private object storage for audio and separate memberships for each family. Audio, original text and completed translations stay available while the storyteller’s phone is offline. New transcripts and some translations depend on the phone syncing its results. Selecting a language starts translation automatically. The account-owned pilot uses Sign in with Apple. See the [cloud application and deployment guide](cloud/README.md) for the storage limits and processing details.
 
